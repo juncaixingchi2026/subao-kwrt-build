@@ -148,28 +148,35 @@ jobs:
           cd openwrt
           make defconfig
 
-          # 与 Kwrt 官方 workflow 一致：关闭通用 wireless kmod，保留设备指定固件
+          # 与 Kwrt 官方 workflow 一致：关闭通用 wireless kmod，保留设备指定为 =y 的固件/驱动
           sed -n '/# Wireless Drivers/,/# end of Wireless Drivers/p' .config | sed -e 's/=m/=n/' >> .config
           sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
           make defconfig
 
           echo "=== target ==="
           grep -E '^CONFIG_TARGET_mediatek(_filogic)?=y' .config || true
-          echo "=== enabled profiles (expect only subao_mt7981) ==="
-          grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y' .config || true
+          echo "=== enabled profile (expect only subao_mt7981) ==="
+          grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y' .config || true
           echo "=== build-scope flags ==="
-          grep -E 'TARGET_MULTI_PROFILE|TARGET_ALL_PROFILES|ALL_NONSHARED|ALL_KMODS' .config || true
+          grep -E 'TARGET_MULTI_PROFILE|TARGET_ALL_PROFILES|ALL_NONSHARED|ALL_KMODS|TARGET_PER_DEVICE_ROOTFS' .config || true
           echo "=== SUBAO related packages ==="
-          grep -E 'airoha|mt7981|mt7915' .config | head -n 30 || true
+          grep -E '^CONFIG_PACKAGE_(kmod-mt7915e|kmod-mt7981-firmware|mt7981-wo-firmware|kmod-phy-airoha-en8811h|kmod-usb3|airoha-en8811h-firmware)=' .config || true
 
-          COUNT=$(grep -c '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y' .config || true)
-          if [ "$COUNT" -ne 1 ] || ! grep -q '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_subao_mt7981=y' .config; then
-            echo "::error::配置校验失败：期望只启用 subao_mt7981 一个设备，实际启用数量为 $COUNT"
+          PROFILE_COUNT=$(grep -c '^CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y' .config || true)
+          if [ "$PROFILE_COUNT" -ne 1 ] || ! grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_subao_mt7981=y' .config; then
+            echo "::error::配置校验失败：期望只启用 subao_mt7981 一个 profile，实际启用数量为 $PROFILE_COUNT"
+            grep -E '^CONFIG_TARGET.*DEVICE_.*=y' .config || true
             exit 1
           fi
-          if ! grep -q '^CONFIG_PACKAGE_kmod-phy-airoha-en8811h=y' .config; then
-            echo "::warning::kmod-phy-airoha-en8811h 未出现在 .config，请检查 DEVICE_PACKAGES / feeds"
+          if grep -q '^CONFIG_TARGET_MULTI_PROFILE=y' .config; then
+            echo "::error::配置校验失败：TARGET_MULTI_PROFILE 仍为开启，会触发多设备/全量编译"
+            exit 1
           fi
+          for pkg in kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware kmod-phy-airoha-en8811h kmod-usb3; do
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::warning::期望的设备包 ${pkg} 未启用（可能被改成 =m/=n），请检查 .config"
+            fi
+          done
 
       - name: Prepare cache action
         run: |
