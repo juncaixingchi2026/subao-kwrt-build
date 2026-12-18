@@ -108,8 +108,8 @@
 		compatible = "ethernet-phy-id03a2.a411";
 		reg = <15>;
 		reset-gpios = <&pio 14 GPIO_ACTIVE_LOW>;
-		reset-delay-us = <200000>;
-		reset-post-delay-us = <1000000>;
+		reset-assert-us = <200000>;
+		reset-deassert-us = <1000000>;
 		phy-mode = "2500base-x";
 		full-duplex;
 		pause;
@@ -199,6 +199,10 @@
 					#address-cells = <1>;
 					#size-cells = <1>;
 
+					eeprom_factory_0: eeprom@0 {
+						reg = <0x0 0x1000>;
+					};
+
 					macaddr_factory_24: macaddr@24 {
 						reg = <0x24 0x6>;
 					};
@@ -263,7 +267,8 @@
 
 &wifi {
 	status = "okay";
-	mediatek,mtd-eeprom = <&factory 0x0>;
+	nvmem-cells = <&eeprom_factory_0>;
+	nvmem-cell-names = "eeprom";
 };
 
 &xhci {
