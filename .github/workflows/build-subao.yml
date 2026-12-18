@@ -184,6 +184,8 @@ jobs:
           grep -E 'TARGET_MULTI_PROFILE|TARGET_ALL_PROFILES|ALL_NONSHARED|ALL_KMODS|TARGET_PER_DEVICE_ROOTFS' .config || true
           echo "=== SUBAO related packages ==="
           grep -E '^CONFIG_PACKAGE_(kmod-mt7915e|kmod-mt7981-firmware|mt7981-wo-firmware|kmod-phy-airoha-en8811h|kmod-usb3|airoha-en8811h-firmware)=' .config || true
+          echo "=== Web / LuCI packages ==="
+          grep -E '^CONFIG_PACKAGE_(luci|uhttpd|nginx)' .config | sort || true
 
           PROFILE_COUNT=$(grep -c '^CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y' .config || true)
           if [ "$PROFILE_COUNT" -ne 1 ] || ! grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_subao_mt7981=y' .config; then
@@ -200,6 +202,26 @@ jobs:
               echo "::warning::期望的设备包 ${pkg} 未启用（可能被改成 =m/=n），请检查 .config"
             fi
           done
+
+          # 强制校验网页管理界面和常用 LuCI 插件确实被 defconfig 保留，
+          # 避免再出现“固件能启动但没有 Web 服务”的情况。
+          MISSING_LUCI=0
+          for pkg in luci luci-base luci-theme-bootstrap luci-app-firewall \
+                     luci-app-package-manager luci-app-upnp luci-app-quickactions \
+                     luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
+                     uhttpd uhttpd-mod-ubus; do
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::必备的 Web/LuCI 包 ${pkg} 未启用"
+              MISSING_LUCI=1
+            fi
+          done
+          if grep -q '^CONFIG_PACKAGE_luci-nginx=y' .config; then
+            echo "::error::luci-nginx 仍被启用，可能与 nginx-ssl 产生 Kconfig 循环依赖"
+            MISSING_LUCI=1
+          fi
+          if [ "$MISSING_LUCI" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Prepare cache action
         run: |
@@ -264,6 +286,29 @@ jobs:
             exit 1
           fi
           echo "$SUBAO_FILES"
+
+          # 校验最终固件 manifest 确实包含网页管理界面及常用 LuCI 插件
+          MANIFEST=$(ls -1 *subao*.manifest 2>/dev/null | head -n 1 || true)
+          if [ -z "$MANIFEST" ]; then
+            echo "::error::未找到 SUBAO 固件 manifest，无法确认已装入 Web/LuCI 包"
+            exit 1
+          fi
+          echo "=== Web / LuCI packages in $MANIFEST ==="
+          grep -E '^(luci|uhttpd|nginx)' "$MANIFEST" | sort || true
+          MISSING_MANIFEST=0
+          for pkg in luci luci-base luci-light luci-theme-bootstrap luci-app-firewall \
+                     luci-app-package-manager luci-app-upnp luci-app-quickactions \
+                     luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
+                     uhttpd uhttpd-mod-ubus; do
+            if ! grep -q "^${pkg} " "$MANIFEST"; then
+              echo "::error::固件 manifest 中缺少 ${pkg}，Web 管理界面/插件不完整"
+              MISSING_MANIFEST=1
+            fi
+          done
+          if [ "$MISSING_MANIFEST" -ne 0 ]; then
+            exit 1
+          fi
+
           {
             echo "## SUBAO MT7981 (Kwrt 25.12) build succeeded"
             echo ""
