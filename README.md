@@ -1,6 +1,6 @@
 # SUBAO MT7981 Kwrt 25.12 适配 + GitHub Actions 云编译
 
-目标：在 Kwrt 25.12（`mediatek/filogic`，基于 OpenWrt 25.12）中新增 SUBAO MT7981 勿号，并通过 GitHub Actions 云端编译出固件。
+目标：在 Kwrt 25.12（`mediatek/filogic`，基于 OpenWrt 25.12）中新增 SUBAO MT7981 型号，并通过 GitHub Actions 云端编译出固件。
 
 ## 目录结构
 
