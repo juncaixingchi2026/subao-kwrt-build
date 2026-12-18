@@ -1,0 +1,11 @@
+#!/bin/sh
+
+# 让 uhttpd 通过 ucode 插件运行 OpenWrt 25.12 的 LuCI（/www/cgi-bin/luci）。
+# luci-base 的 postinst 只在运行时 opkg 安装阶段写 uci 配置，构建固件时
+# PKG_INSTROOT 非空会跳过，因此这里在首次启动时补齐 ucode_prefix。
+if [ -f /usr/lib/uhttpd_ucode.so ] && ! uci -q get uhttpd.main.ucode_prefix | grep -sq /cgi-bin/luci; then
+	uci add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+	uci commit uhttpd
+fi
+
+exit 0
