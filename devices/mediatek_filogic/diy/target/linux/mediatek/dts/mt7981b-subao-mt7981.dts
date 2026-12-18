@@ -221,7 +221,7 @@
 
 			partition@580000 {
 				label = "ubi";
-				reg = <0x580000 0x4000000>;
+				reg = <0x580000 0x6100000>;
 			};
 
 			partition@6680000 {
