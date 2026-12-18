@@ -143,6 +143,29 @@ jobs:
             | sort -z \
             | xargs -I % -t -0 -n 1 sh -c 'patch -d "./" --no-backup-if-mismatch -p1 -F 1 -i "%"'
 
+          # 直接追加到 filogic.mk 末尾，避免依赖会随 Kwrt/OpenWrt 更新漂移的 hunk 上下文
+          printf '\n' >> target/linux/mediatek/image/filogic.mk
+          cat >> target/linux/mediatek/image/filogic.mk <<'EOF'
+define Device/subao_mt7981
+  DEVICE_VENDOR := SUBAO
+  DEVICE_MODEL := MT7981
+  DEVICE_DTS := mt7981b-subao-mt7981
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	kmod-phy-airoha-en8811h kmod-usb3
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 65536k
+  KERNEL_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += subao_mt7981
+EOF
+          grep -A3 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk
+          grep -n 'subao,mt7981' target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+
       - name: Configure with defconfig
         run: |
           cd openwrt
