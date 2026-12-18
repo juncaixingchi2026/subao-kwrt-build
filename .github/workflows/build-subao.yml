@@ -32,8 +32,17 @@ env:
   TZ: Asia/Shanghai
   TARGET: mediatek_filogic
   DEVICE: subao_mt7981
-  KWRT_BRANCH: "25.12"
-  OPENWRT_BRANCH: "openwrt-25.12"
+  # 与 Kwrt 25.12 在线构建保持一致：固定到 dl.openwrt.ai 现有 6.12.121 内核包仓库对应的提交
+  KWRT_COMMIT: "a25f04ce829a740e8a4565b485262361f4cd461b"
+  OPENWRT_COMMIT: "5b958f86463e2db33625026e897fa2e5a12a2661"
+  # 来源：https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/feeds.buildinfo
+  FEED_PACKAGES_COMMIT: "edfb777ba8f968e7b937bc887ec9016441145f1a"
+  FEED_LUCI_COMMIT: "beae2460a7251e7060bc7d4bd0ca697f8b0c03fc"
+  FEED_ROUTING_COMMIT: "bfe1c696846e6c5bf69df97d155f639879cf9729"
+  FEED_VIDEO_COMMIT: "094bf58da6682f895255a35a84349a79dab4bf95"
+  FEED_KIDDIN9_COMMIT: "36c6e9b360598ce47a962cf14766611946aa393c"
+  # 内核/feeds 变化后更换缓存 key，避免复用旧内核的工具链/包缓存
+  CACHE_MIXKEY: "subao_mt7981-k6121-official-feeds"
 
 jobs:
   build:
@@ -71,12 +80,19 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
 
-      - name: Clone OpenWrt and Kwrt device files
+      - name: Clone pinned OpenWrt and Kwrt device files
         run: |
           set -e
-          git clone -b "$OPENWRT_BRANCH" https://github.com/openwrt/openwrt.git openwrt
-          git clone --depth 1 --filter=blob:none --sparse -b "$KWRT_BRANCH" https://github.com/kiddin9/Kwrt.git kwrt
-          git -C kwrt sparse-checkout set devices/common devices/$TARGET
+          # 固定 OpenWrt 与 Kwrt 提交，避免上游内核/设备配置漂移导致包仓库 ABI 不匹配
+          git init openwrt
+          git -C openwrt remote add origin https://github.com/openwrt/openwrt.git
+          git -C openwrt fetch --depth 1 origin "$OPENWRT_COMMIT"
+          git -C openwrt checkout --detach FETCH_HEAD
+
+          git init kwrt
+          git -C kwrt remote add origin https://github.com/kiddin9/Kwrt.git
+          git -C kwrt fetch --depth 1 origin "$KWRT_COMMIT"
+          git -C kwrt checkout --detach FETCH_HEAD
 
           mkdir -p openwrt/devices
           cp -a kwrt/devices/. openwrt/devices/
@@ -119,6 +135,18 @@ jobs:
           }
           export -f git_clone_path
 
+          # 固定 feeds 到 Kwrt 在线构建使用的提交（与 dl.openwrt.ai 的 feeds.buildinfo 对齐）
+          cat > feeds.conf.default <<EOF
+          src-git packages https://github.com/openwrt/packages.git^${FEED_PACKAGES_COMMIT}
+          src-git luci https://github.com/openwrt/luci.git^${FEED_LUCI_COMMIT}
+          src-git routing https://github.com/openwrt/routing.git^${FEED_ROUTING_COMMIT}
+          src-git video https://github.com/openwrt/video.git^${FEED_VIDEO_COMMIT}
+          src-git kiddin9 https://github.com/kiddin9/op-packages.git^${FEED_KIDDIN9_COMMIT}
+          EOF
+          # 上面已固定 kiddin9，移除 diy.sh 中重复追加未固定分支的 kiddin9/telephony 操作
+          sed -i '/src-git kiddin9/d; /telephony/d' devices/common/diy.sh
+          cat feeds.conf.default
+
           chmod +x devices/common/diy.sh
           /bin/bash devices/common/diy.sh
 
@@ -137,6 +165,8 @@ jobs:
           ls -l target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
           test -f target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
           cat target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
+          test -f target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
+          cat target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
 
           # 应用 Kwrt mediatek_filogic 补丁 + SUBAO 补丁
           cp -rn devices/common/patches devices/$TARGET/ 2>/dev/null || true
@@ -209,10 +239,12 @@ jobs:
           # 避免再出现“固件能启动但没有 Web 服务”的情况。
           MISSING_LUCI=0
           for pkg in luci luci-light luci-base luci-mod-admin-full luci-compat \
-                     luci-theme-bootstrap luci-app-firewall \
+                     luci-theme-bootstrap luci-theme-argon luci-app-firewall \
                      luci-app-package-manager luci-app-upnp luci-app-quickactions \
                      luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
-                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode; do
+                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode \
+                     wget-ssl ca-bundle jsonfilter ucode-mod-math flock \
+                     coreutils coreutils-timeout; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::必备的 Web/LuCI 包 ${pkg} 未启用"
               MISSING_LUCI=1
@@ -226,6 +258,36 @@ jobs:
             exit 1
           fi
 
+      - name: Verify pinned sources, kernel and Kwrt feed
+        run: |
+          set -e
+          ACTUAL_OPENWRT=$(git -C openwrt rev-parse HEAD)
+          ACTUAL_KWRT=$(git -C kwrt rev-parse HEAD)
+          test "$ACTUAL_OPENWRT" = "$OPENWRT_COMMIT"
+          test "$ACTUAL_KWRT" = "$KWRT_COMMIT"
+          echo "OpenWrt commit: $ACTUAL_OPENWRT"
+          echo "Kwrt commit: $ACTUAL_KWRT"
+
+          for pin in "$FEED_PACKAGES_COMMIT" "$FEED_LUCI_COMMIT" "$FEED_ROUTING_COMMIT" "$FEED_VIDEO_COMMIT" "$FEED_KIDDIN9_COMMIT"; do
+            grep -q "$pin" openwrt/feeds.conf.default
+          done
+          test "$(git -C openwrt/feeds/packages rev-parse HEAD)" = "$FEED_PACKAGES_COMMIT"
+          test "$(git -C openwrt/feeds/luci rev-parse HEAD)" = "$FEED_LUCI_COMMIT"
+          test "$(git -C openwrt/feeds/routing rev-parse HEAD)" = "$FEED_ROUTING_COMMIT"
+          test "$(git -C openwrt/feeds/video rev-parse HEAD)" = "$FEED_VIDEO_COMMIT"
+          test "$(git -C openwrt/feeds/kiddin9 rev-parse HEAD)" = "$FEED_KIDDIN9_COMMIT"
+          echo "All feeds are pinned to Kwrt official feeds.buildinfo commits."
+
+          KERNEL_PATCH=$(sed -n 's/^LINUX_VERSION-6\.12[[:space:]]*=[[:space:]]*\.//p' openwrt/target/linux/generic/kernel-6.12 | tail -n 1)
+          test -n "$KERNEL_PATCH"
+          LINUX_VERSION="6.12.${KERNEL_PATCH}"
+          FEED_URL="https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz"
+          echo "LINUX_VERSION=$LINUX_VERSION" >> "$GITHUB_ENV"
+          echo "Kernel: $LINUX_VERSION"
+          echo "Checking Kwrt target package feed: $FEED_URL"
+          curl -fsSIL --retry 3 --retry-delay 3 --max-time 30 "$FEED_URL" >/dev/null
+          echo "Target package feed is reachable."
+
       - name: Prepare cache action
         run: |
           git clone --depth 1 https://github.com/stupidloud/cachewrtbuild.git .github/actions/cachewrtbuild
@@ -237,7 +299,7 @@ jobs:
         uses: ./.github/actions/cachewrtbuild
         with:
           ccache: "false"
-          mixkey: ${{ env.DEVICE }}
+          mixkey: ${{ env.CACHE_MIXKEY }}
           clean: ${{ inputs.clean_cache || 'false' }}
           prefix: ${{ github.workspace }}/openwrt
 
@@ -297,13 +359,20 @@ jobs:
             exit 1
           fi
           echo "=== Web / LuCI packages in $MANIFEST ==="
-          grep -E '^(luci|uhttpd|nginx)' "$MANIFEST" | sort || true
+          grep -E '^(luci|uhttpd|nginx|kernel )' "$MANIFEST" | sort || true
           MISSING_MANIFEST=0
+          if ! grep -q "^kernel - ${LINUX_VERSION}" "$MANIFEST"; then
+            echo "::error::固件 manifest 中的内核版本不是期望的 ${LINUX_VERSION}，会与 Kwrt 包仓库 ABI 不匹配"
+            grep '^kernel ' "$MANIFEST" || true
+            MISSING_MANIFEST=1
+          fi
           for pkg in luci luci-light luci-base luci-mod-admin-full luci-compat \
-                     luci-theme-bootstrap luci-app-firewall \
+                     luci-theme-bootstrap luci-theme-argon luci-app-firewall \
                      luci-app-package-manager luci-app-upnp luci-app-quickactions \
                      luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
-                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode; do
+                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode \
+                     wget-ssl ca-bundle jsonfilter ucode-mod-math flock \
+                     coreutils coreutils-timeout; do
             if ! grep -q "^${pkg} " "$MANIFEST"; then
               echo "::error::固件 manifest 中缺少 ${pkg}，Web 管理界面/插件不完整"
               MISSING_MANIFEST=1
@@ -315,6 +384,9 @@ jobs:
 
           {
             echo "## SUBAO MT7981 (Kwrt 25.12) build succeeded"
+            echo ""
+            echo "- Kernel: \`${LINUX_VERSION}\` (matches \`dl.openwrt.ai\` target feed)"
+            echo "- Default LuCI theme: \`luci-theme-argon\`"
             echo ""
             echo '```text'
             echo "$SUBAO_FILES"
