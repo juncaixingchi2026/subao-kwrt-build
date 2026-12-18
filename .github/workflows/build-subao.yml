@@ -271,7 +271,7 @@ jobs:
           MISSING_EXTRA=0
           for pkg in luci-app-passwall sing-box xray-core dnsmasq-full \
                      kmod-tun kmod-inet-diag kmod-netlink-diag \
-                     kmod-nft-socket kmod-nft-tproxy nftables ipt2socks ubi-utils; do
+                     kmod-nft-socket kmod-nft-tproxy nftables-json ipt2socks ubi-utils; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::期望的 PassWall/UBI 包 ${pkg} 未启用"
               MISSING_EXTRA=1
@@ -400,7 +400,7 @@ jobs:
           echo "=== Web / LuCI packages in $MANIFEST ==="
           grep -E '^(luci|uhttpd|nginx|kernel )' "$MANIFEST" | sort || true
           echo "=== PassWall / UBI packages in $MANIFEST ==="
-          grep -E '^(luci-app-passwall|sing-box|xray-core|dnsmasq-full|ubi-utils|kmod-inet-diag|kmod-netlink-diag|kmod-tun|kmod-nft-socket|kmod-nft-tproxy|nftables|ipt2socks) ' "$MANIFEST" | sort || true
+          grep -E '^(luci-app-passwall|sing-box|xray-core|dnsmasq-full|ubi-utils|kmod-inet-diag|kmod-netlink-diag|kmod-tun|kmod-nft-socket|kmod-nft-tproxy|nftables-json|ipt2socks) ' "$MANIFEST" | sort || true
           MISSING_MANIFEST=0
           if ! grep -q "^kernel - ${LINUX_VERSION}" "$MANIFEST"; then
             echo "::error::固件 manifest 中的内核版本不是期望的 ${LINUX_VERSION}，会与 Kwrt 包仓库 ABI 不匹配"
@@ -421,7 +421,7 @@ jobs:
           done
           for pkg in luci-app-passwall sing-box xray-core dnsmasq-full ubi-utils \
                      kmod-tun kmod-inet-diag kmod-netlink-diag \
-                     kmod-nft-socket kmod-nft-tproxy nftables ipt2socks; do
+                     kmod-nft-socket kmod-nft-tproxy nftables-json ipt2socks; do
             if ! grep -q "^${pkg} " "$MANIFEST"; then
               echo "::error::固件 manifest 中缺少 ${pkg}，PassWall/UBI 支持不完整"
               MISSING_MANIFEST=1
