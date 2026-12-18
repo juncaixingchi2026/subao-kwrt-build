@@ -174,7 +174,9 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
   - `luci-theme-bootstrap - 27.342.43300~beae246`（保留为依赖）、`uhttpd` / `uhttpd-mod-ubus` / `uhttpd-mod-ucode - 2026.11.05~93b05e0b-r1`
 - `diy.sh` 应用 Kwrt 补丁与本项目 `zz-subao-mt7981.patch` 时仅有正常的 fuzz/offset 提示，全部成功；`02_network` 的 `subao,mt7981` 绑定已生效
 
-失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，方便定位；也可以直接看 Actions 日志。
+失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，并附带最近修改的 OpenWrt 单包日志（`openwrt/logs/**/*.txt`），方便定位；也可以直接看 Actions 日志。
+
+第 15、16 次构建的两次失败均已定位并修正：第 15 次是校验脚本误把虚拟包名 `nftables` 当作实际包名（固定 feeds 中实际安装的是提供 `nftables` 能力的 `nftables-json`）；第 16 次编译时 `xray-core 26.11.9` 的 `go.mod` 要求 `go 1.27`，而固定 feeds 默认 Go 为 `1.26.11`，在 `GOTOOLCHAIN=local` 下直接失败。现在仅把 `xray-core` 的构建依赖切换为固定 feeds 自带的 `golang1.27`（`1.27.4`），`sing-box` 仍使用默认 Go `1.26.11`。
 
 ### UBI 最大化 + 内置 PassWall（第 15 次运行起）
 
@@ -215,7 +217,7 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
 2. 按 `KWRT_COMMIT` 稀疏拉取 Kwrt `25.12` 的 `devices/common` 和 `devices/mediatek_filogic`（`a25f04ce`，与 Kwrt 官方在线构建同期）；克隆后校验两者 `git rev-parse HEAD` 与固定值一致。
 3. 用本仓库的 `devices/` 覆盖 Kwrt 对应文件。
 4. 在 `diy.sh` 执行前把 `feeds.conf.default` 写成带 `^<commit>` 的固定版本（`packages` / `luci` / `routing` / `video` / `kiddin9`），并从复制过来的 `devices/common/diy.sh` 中移除未固定的 `kiddin9` 追加行和 `telephony` 删除行。
-5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制）。
+5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制），然后把固定 kiddin9 提交中 `xray-core` 的 `PKG_BUILD_DEPENDS` 从 `golang/host` 改成固定 `packages` feed 自带的 `golang1.27/host`（Go `1.27.4`，满足其 `go.mod` 的 `go 1.27` 要求；`sing-box` 继续用默认 Go `1.26.11`）。
 6. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
 7. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS、`79_expand_rootfs_data` preinit 脚本和 `99_luci_ucode_prefix` / `99_luci_theme_argon` uci-defaults），并校验 preinit 脚本语法以及 `ubi` 分区 `reg = <0x580000 0x6100000>` 的起止地址与 `config2` 对齐。
 8. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
@@ -225,7 +227,7 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
     - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、`luci-theme-argon`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 以及 Argon 运行依赖（`wget-ssl`、`ca-bundle`、`jsonfilter`、`ucode-mod-math`、`flock`、`coreutils`、`coreutils-timeout`）在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用；
     - `luci-app-passwall`、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`、`kmod-tun`、`kmod-inet-diag`、`kmod-netlink-diag`、`kmod-nft-socket`、`kmod-nft-tproxy`、`nftables-json`（提供 `nftables`）、`ipt2socks` 均为 `=y`，PassWall 的 Xray/sing-box/nftables 选项已启用，`CONFIG_XRAY_CORE_NAIVE` 与可选的 `INCLUDE_Geoview` 未启用。
 11. 校验 5 个 feed 的 checkout 提交与固定值一致，从 `kernel-6.12` 推导 `LINUX_VERSION`，并实测 `https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz` 返回 HTTP 200。
-12. `make -j` 编译。
+12. `make -j` 编译（开启 `set -o pipefail`，编译失败会正确中止并上传失败日志，不再被 `tee` 掩盖成成功）。
 13. 校验最终固件 `.manifest`：`kernel` 版本以 `${LINUX_VERSION}` 开头（应为 `6.12.121`），包含上述 LuCI/uhttpd/LuCI 插件、`luci-theme-argon` 及其依赖，并包含 PassWall/sing-box/xray-core/dnsmasq-full/ubi-utils 及所需 kmod；同时检查 `sysupgrade.bin` 不超过旧 64 MiB UBI 的安全升级阈值（56 MiB）。缺失则失败且不上传产物。
 14. 上传 `*subao*` 固件和 `sha256sums`。
 
