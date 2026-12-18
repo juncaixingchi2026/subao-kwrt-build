@@ -1,0 +1,33 @@
+--- a/target/linux/mediatek/image/filogic.mk
++++ b/target/linux/mediatek/image/filogic.mk
+@@ -3922,4 +3922,21 @@ endif
+   ARTIFACT/initramfs-factory.ubi := append-image-stage initramfs-recovery.itb | ubinize-kernel
+ endif
+ endef
+ TARGET_DEVICES += zyxel_wx5600-t0-ubootmod
++
++define Device/subao_mt7981
++  DEVICE_VENDOR := SUBAO
++  DEVICE_MODEL := MT7981
++  DEVICE_DTS := mt7981b-subao-mt7981
++  DEVICE_DTS_DIR := ../dts
++  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
++	kmod-phy-airoha-en8811h kmod-usb3
++  UBINIZE_OPTS := -E 5
++  BLOCKSIZE := 128k
++  PAGESIZE := 2048
++  IMAGE_SIZE := 65536k
++  KERNEL_IN_UBI := 1
++  IMAGES := sysupgrade.bin
++  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
++endef
++TARGET_DEVICES += subao_mt7981
+--- a/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
++++ b/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+@@ -83,5 +83,6 @@ mediatek_setup_interfaces()
+ 	nradio,c8-668gl|\
+ 	ruijie,rg-x60-pro|\
++	subao,mt7981|\
+ 	unielec,u7981-01*|\
+ 	wavlink,wl-wn536ax6-a|\
+ 	zbtlink,zbt-z8102ax|\
