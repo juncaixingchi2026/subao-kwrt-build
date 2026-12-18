@@ -14,17 +14,20 @@
         ├── .config                  # 只启用 subao_mt7981，关闭全量 profile/kmod
         ├── diy/
         │   ├── target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
-        │   └── target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
+        │   └── target/linux/mediatek/filogic/base-files/etc/uci-defaults/
+        │       ├── 99_luci_theme_argon   # 首次启动把 Argon 设为默认 LuCI 主题
+        │       └── 99_luci_ucode_prefix  # 首次启动写入 uhttpd ucode_prefix
         └── patches/
             └── zz-subao-mt7981.patch
 ```
 
-- `build-subao.yml`：自动拉取 OpenWrt `openwrt-25.12` 和 Kwrt `25.12` 的 `devices/common`、`devices/mediatek_filogic`，用本项目文件覆盖后编译，只编 `subao_mt7981` 一个设备。
+- `build-subao.yml`：把 OpenWrt、Kwrt `devices/` 和全部 feed 固定到 Kwrt 25.12 官方在线构建所用的同一批提交（见下文“opkg 软件源对齐”），用本项目文件覆盖后编译，只编 `subao_mt7981` 一个设备；不依赖任何 Kwrt 私有 Secrets。
 - `mt7981b-subao-mt7981.dts`：SUBAO 的 DTS（网口 / LED / Key 按原 DTS 映射，其余使用 25.12 标准写法）。
 - `zz-subao-mt7981.patch`：在 `02_network` 中把 `subao,mt7981` 绑定为 LAN=`lan1~lan4`、WAN=`eth1`。
 - `build-subao.yml` 在应用补丁后，会直接向 `target/linux/mediatek/image/filogic.mk` 末尾追加 `Device/subao_mt7981` 定义（不再依赖容易因上游更新而失效的 hunk 上下文）。
-- `.config`：启用 `subao_mt7981`，关闭 `TARGET_MULTI_PROFILE` / `TARGET_ALL_PROFILES` / `ALL_NONSHARED` / `ALL_KMODS`，避免云主机上编译全部设备导致超时；同时关闭 `luci-nginx`，改用 OpenWrt 标准的 uhttpd 版 LuCI（`luci` / `luci-base` / `luci-theme-bootstrap` / `uhttpd` / `uhttpd-mod-ubus` / `uhttpd-mod-ucode` 及常用 `luci-app-*` 插件全部显式选中）。
+- `.config`：启用 `subao_mt7981`，关闭 `TARGET_MULTI_PROFILE` / `TARGET_ALL_PROFILES` / `ALL_NONSHARED` / `ALL_KMODS`，避免云主机上编译全部设备导致超时；同时关闭 `luci-nginx`，改用 OpenWrt 标准的 uhttpd 版 LuCI（`luci` / `luci-base` / `uhttpd` / `uhttpd-mod-ubus` / `uhttpd-mod-ucode` 及常用 `luci-app-*` 插件全部显式选中），并显式选中 `luci-theme-argon`（同时保留 `luci-theme-bootstrap`，它仍是 `luci-light` 的依赖）。
 - `99_luci_ucode_prefix`：首次启动时执行的 uci-defaults 脚本，为 uhttpd 写入 `ucode_prefix`，确保 OpenWrt 25.12 的 ucode 版 LuCI 能通过 `uhttpd-mod-ucode` 正常运行。
+- `99_luci_theme_argon`：首次启动时执行的 uci-defaults 脚本，把 `luci.main.mediaurlbase` 设为 `/luci-static/argon`（Argon 自带的 `30_luci-theme-argon` 只注册主题、不会切换默认主题）。
 
 ## 云编译步骤（不需要 Fork Kwrt，也不需要配置 Secrets）
 
@@ -54,6 +57,7 @@ git push -u origin main
 .github/workflows/build-subao.yml
 devices/mediatek_filogic/.config
 devices/mediatek_filogic/diy/target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
 devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
 devices/mediatek_filogic/patches/zz-subao-mt7981.patch
 ```
@@ -79,13 +83,44 @@ kwrt-25.12-subao_mt7981-<run_number>
 解压后得到：
 
 ```text
-kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin   # 正式刷机固件（约 16MB）
+kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin   # 正式刷机固件（约 17MB）
 kwrt-mediatek-filogic-subao_mt7981-initramfs-kernel.bin      # initramfs 临时引导固件（约 16MB）
 kwrt-mediatek-filogic-subao_mt7981.manifest
 sha256sums
 ```
 
+### opkg 软件源对齐（`opkg update` 404 的根本修复）
+
+第 13 次固件刷机后 `opkg update` 报错，原因是目标 kmod feed 404：
+
+```text
+https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/6.12.122/Packages.gz  -> 404
+https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/6.12.121/Packages.gz  -> 200
+```
+
+Kwrt 的 `diy.sh` 会把目标包源改写成 `targets/<target>/$(LINUX_VERSION)`，而 2026-12-18 当天 `openwrt-25.12` 分支 HEAD 已经是内核 `6.12.122`，`dl.openwrt.ai` 上只有 Kwrt 25.12 官方构建所用的 `6.12.121` 目标源，于是 `opkg update` 在目标源处 404。
+
+修复方式是让本地构建与 Kwrt 25.12 官方在线构建对齐到同一批提交，而不是禁用这个源：
+
+| 组件 | 固定提交 | 说明 |
+| --- | --- | --- |
+| OpenWrt `openwrt-25.12` | `5b958f86463e2db33625026e897fa2e5a12a2661` | `version.buildinfo` 为 `r33475-5b958f8646`，内核 `6.12.121` |
+| Kwrt `25.12` `devices/` | `a25f04ce829a740e8a4565b485262361f4cd461b` | 2026-12-09，官方构建同期的 `devices/common` 与 `devices/mediatek_filogic` |
+| feed `packages` | `edfb777ba8f968e7b937bc887ec9016441145f1a` | 来自官方 `feeds.buildinfo` |
+| feed `luci` | `beae2460a7251e7060bc7d4bd0ca697f8b0c03fc` | 来自官方 `feeds.buildinfo` |
+| feed `routing` | `bfe1c696846e6c5bf69df97d155f639879cf9729` | 来自官方 `feeds.buildinfo` |
+| feed `video` | `094bf58da6682f895255a35a84349a79dab4bf95` | 来自官方 `feeds.buildinfo` |
+| feed `kiddin9` | `36c6e9b360598ce47a962cf14766611946aa393c` | 来自官方 `feeds.buildinfo`，提供 `luci-theme-argon` 等包 |
+
+工作流会在 `feeds.conf.default` 中写入对应 `^<commit>` 固定版本，并在 `diy.sh` 之前移除它向 `feeds.conf.default` 追加的未固定 `kiddin9` 源及删除 `telephony` 源的行；克隆后先 `git rev-parse HEAD` 校验 OpenWrt / Kwrt，配置完成后再次校验 5 个 feed 的 checkout 提交、从 `target/linux/generic/kernel-6.12` 推导出的 `LINUX_VERSION`，并用 `curl -fsSIL` 实测 `targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz` 返回 200，随后编译还会检查最终 manifest 的 `kernel - 6.12.121` 与 `luci-theme-argon` 及其依赖。
+
+这样固件的 ABI / vermagic、内核版本、kmod 源和用户态包源都对应 `dl.openwrt.ai` 上的 Kwrt 25.12 官方构建，`opkg update` 可以正常访问目标源，插件可以直接 `opkg install`。
+
+> 后续如果 `dl.openwrt.ai` 上 Kwrt 25.12 官方构建整体升级到更新的内核/feed，只需在 `build-subao.yml` 顶部的 `KWRT_COMMIT`、`OPENWRT_COMMIT`、`FEED_*_COMMIT` 与 `CACHE_MIXKEY` 中同步更新即可；不要只改动其中一个版本。
+
 ### 已验证的云端构建
+
+#### 第 10 次运行（首次编译成功，但无 Web 界面）
 
 2026-12-18 第 10 次运行（commit `601094c`）已成功编译，耗时约 1 小时 31 分钟：
 
@@ -115,24 +150,42 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 - 总耗时约 58 分钟（编译步骤约 50 分钟，命中工具链缓存）
 - `Configure with defconfig`、`Locate firmware` 的包校验均通过；最终 manifest 已确认包含上述全部 LuCI/uhttpd 包（含 `uhttpd-mod-ucode`）。
 
+#### 第 14 次运行（固定内核 / feed 对齐 `dl.openwrt.ai`、默认 Argon，已成功）
+
+2026-12-18 第 14 次运行（PR #2 合并提交 `98fe284`，含固定 OpenWrt `5b958f8646`、Kwrt `a25f04ce`、全部 feed 固定提交、`luci-theme-argon` 与默认主题 uci-defaults）**已成功**：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50284129834
+- Artifact：`kwrt-25.12-subao_mt7981-14`（32,817,459 字节，约 31.3 MB，2027-01-17 过期）
+- 总耗时约 1 小时 48 分钟（11:17:30 → 13:05:40 UTC）；因 `CACHE_MIXKEY` 改为 `subao_mt7981-k6121-official-feeds` 隔离旧缓存，本次为冷缓存编译，编译步骤约 100 分钟（11:25:10 → 13:05:24 UTC）
+- 镜像文件：`kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin`（17 MB，21:01）、`kwrt-mediatek-filogic-subao_mt7981-initramfs-kernel.bin`（16 MB，21:01）、`.manifest`（7.4 KB）、`sha256sums`
+- `Verify pinned sources, kernel and Kwrt feed` 通过：OpenWrt HEAD = `5b958f86463e2db33625026e897fa2e5a12a2661`，Kwrt HEAD = `a25f04ce829a740e8a4565b485262361f4cd461b`，5 个 feed checkout 全部等于固定提交，推导出 `Kernel: 6.12.121`，`https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/6.12.121/Packages.gz` 实测可达（HTTP 200）
+- 最终 manifest 校验通过，包含：
+  - `kernel - 6.12.121~1-r1`
+  - `luci-theme-argon - 3.2.1-r53`（固定 kiddin9 提交构建的版本；`dl.openwrt.ai` 当前已有 `3.2.2-r55`，刷机后可 `opkg upgrade luci-theme-argon`）
+  - `luci - 27.342.43300~beae246`、`luci-base - 27.343.83369~36c6e9b`、`luci-light`、`luci-compat`、`luci-mod-admin-full`、`luci-app-firewall`、`luci-app-package-manager`、`luci-app-upnp`、`luci-app-quickactions`、`luci-app-crontab-wizard`、`luci-app-fan`、`luci-app-footstrap-files`
+  - `luci-theme-bootstrap - 27.342.43300~beae246`（保留为依赖）、`uhttpd` / `uhttpd-mod-ubus` / `uhttpd-mod-ucode - 2026.11.05~93b05e0b-r1`
+- `diy.sh` 应用 Kwrt 补丁与本项目 `zz-subao-mt7981.patch` 时仅有正常的 fuzz/offset 提示，全部成功；`02_network` 的 `subao,mt7981` 绑定已生效
+
 失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，方便定位；也可以直接看 Actions 日志。
 
 ## 工作流做了什么
 
-1. 拉取 OpenWrt `openwrt-25.12`。
-2. 稀疏拉取 Kwrt `25.12` 的 `devices/common` 和 `devices/mediatek_filogic`（保持与 25.12 同步）。
+1. 按顶部固定的 `OPENWRT_COMMIT` 浅克隆 OpenWrt `openwrt-25.12`（`5b958f8646`，内核 `6.12.121`）。
+2. 按 `KWRT_COMMIT` 稀疏拉取 Kwrt `25.12` 的 `devices/common` 和 `devices/mediatek_filogic`（`a25f04ce`，与 Kwrt 官方在线构建同期）；克隆后校验两者 `git rev-parse HEAD` 与固定值一致。
 3. 用本仓库的 `devices/` 覆盖 Kwrt 对应文件。
-4. 执行 Kwrt 的 `devices/common/diy.sh`（添加 kiddin9 feed、应用 Kwrt 定制）。
-5. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
-6. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS 和 `99_luci_ucode_prefix` uci-defaults），并校验该 uci-defaults 文件存在。
-7. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
-8. 向 `filogic.mk` 末尾追加 `Device/subao_mt7981` 定义。
-9. `make defconfig`，关闭通用 wireless kmod 后再 `make defconfig`，并校验：
-   - 只启用了 `subao_mt7981` 一个设备；
-   - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用。
-10. `make -j` 编译。
-11. 校验最终固件 `.manifest` 确实包含上述 LuCI/uhttpd/LuCI 插件及 `uhttpd-mod-ucode`。
-12. 上传 `*subao*` 固件和 `sha256sums`。
+4. 在 `diy.sh` 执行前把 `feeds.conf.default` 写成带 `^<commit>` 的固定版本（`packages` / `luci` / `routing` / `video` / `kiddin9`），并从复制过来的 `devices/common/diy.sh` 中移除未固定的 `kiddin9` 追加行和 `telephony` 删除行。
+5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制）。
+6. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
+7. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS、`99_luci_ucode_prefix` 和 `99_luci_theme_argon` uci-defaults），并校验两个 uci-defaults 文件存在。
+8. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
+9. 向 `filogic.mk` 末尾追加 `Device/subao_mt7981` 定义。
+10. `make defconfig`，关闭通用 wireless kmod 后再 `make defconfig`，并校验：
+    - 只启用了 `subao_mt7981` 一个设备；
+    - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、`luci-theme-argon`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 以及 Argon 运行依赖（`wget-ssl`、`ca-bundle`、`jsonfilter`、`ucode-mod-math`、`flock`、`coreutils`、`coreutils-timeout`）在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用。
+11. 校验 5 个 feed 的 checkout 提交与固定值一致，从 `kernel-6.12` 推导 `LINUX_VERSION`，并实测 `https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz` 返回 HTTP 200。
+12. `make -j` 编译。
+13. 校验最终固件 `.manifest`：`kernel` 版本以 `${LINUX_VERSION}` 开头（应为 `6.12.121`），并且包含上述 LuCI/uhttpd/LuCI 插件、`luci-theme-argon` 及其依赖；缺失则失败且不上传产物。
+14. 上传 `*subao*` 固件和 `sha256sums`。
 
 ## 已配置的硬件映射
 
@@ -176,17 +229,22 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 5. **刷机安全**：首次刷机建议先备份原厂全部分区（尤其 `factory` 校准数据），并确认有串口/救砖手段，再从原厂固件或 U-Boot 刷入 OpenWrt/Kwrt。不要直接照搬其他机型的 factory 镜像。
 6. **WIFI EEPROM**：当前 DTS 按 OpenWrt 25.12 的 nvmem 写法，从 `factory` 分区偏移 `0x0`（长度 `0x1000`）读取 `eeprom@0`；如果原厂校准数据偏移不同，需要调整 `eeprom_factory_0` 的 `reg`。
 7. 本项目已经关闭 `ALL_NONSHARED` / `ALL_KMODS` 和多 profile，只编当前 profile 以及 `.config` 中明确选中的包。如果以后需要其它额外插件/kmod，在 `.config` 里追加对应 `CONFIG_PACKAGE_xxx=y`，或改 `DEVICE_PACKAGES`。
-8. **第 13 次固件刷入后 Web 界面自检**：设备启动后访问 `http://10.0.0.1/`（Kwrt 默认把 LAN 改为 `10.0.0.1`；若原配置保留则是原 LAN IP）。也可以串口/SSH 执行：
+8. **Web 界面 / Argon 主题 / `opkg update` 自检**：设备启动后访问 `http://10.0.0.1/`（Kwrt 默认把 LAN 改为 `10.0.0.1`；若原配置保留则是原 LAN IP），页面应直接显示 Argon 主题。也可以串口/SSH 执行：
    ```sh
    ps | grep -E 'uhttpd|rpcd'
    uci show uhttpd.main.ucode_prefix
-   ls -l /www/cgi-bin/luci /usr/lib/uhttpd_ucode.so
-   opkg list-installed | grep -E '^(luci|uhttpd)'
-   logread | grep -i uhttpd
+   ls -l /www/cgi-bin/luci /usr/lib/uhttpd_ucode.so /www/luci-static/argon
+   uci show luci.main.mediaurlbase
+   uci show luci.themes
+   opkg list-installed | grep -E '^(luci|uhttpd|luci-theme-argon)'
+   opkg update
+   opkg install luci-app-ttyd      # 示例：任选一个插件验证可自由安装
+   logread | grep -iE 'uhttpd|opkg'
    ```
-   正常情况下应看到 `uhttpd` 运行、`/www/cgi-bin/luci` 和 `/usr/lib/uhttpd_ucode.so` 存在、`uci show uhttpd.main.ucode_prefix` 输出 `uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'`（`99_luci_ucode_prefix` 首次启动成功后会被自动删除，这是正常的），且 `opkg list-installed` 包含 `luci`、`luci-light`、`luci-base`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 及常用 `luci-app-*` 插件。
+   正常情况下应看到 `uhttpd` 运行、`/www/cgi-bin/luci` 和 `/usr/lib/uhttpd_ucode.so` 存在、`uci show uhttpd.main.ucode_prefix` 输出 `uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'`（`99_luci_ucode_prefix` 首次启动成功后会被自动删除，这是正常的），`uci show luci.main.mediaurlbase` 输出 `/luci-static/argon`，且 `opkg list-installed` 包含 `luci`、`luci-light`、`luci-base`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode`、`luci-theme-argon` 及常用 `luci-app-*` 插件。`opkg update` 应全部返回 `200` 且没有 `404`，`opkg install` 可正常完成。
 
 ## 说明
 
 - 该工作流不会修改或依赖 `kiddin9/Kwrt` 的官方 workflow，而是在自己的仓库里独立执行同样的定制流程，因此不需要 `TOKEN_KIDDIN9` 等 Secrets。
-- `build-subao.yml` 与 Kwrt `25.12` 的 `devices/common/diy.sh` 保持同步调用；如果 Kwrt 上游改动了 `diy.sh` 的调用方式，可能需要跟着调整工作流。
+- `build-subao.yml` 固定到 Kwrt 25.12 官方构建同期的提交后调用 `devices/common/diy.sh`；如果 Kwrt 上游改动了 `diy.sh` 的调用方式，升级固定提交时需要跟着调整工作流（当前已适配：`feeds.conf.default` 固定版本、`kiddin9` feed 由工作流写入、`telephony` 源保留由固定 `feeds.conf.default` 控制）。
+- 升级固定提交时请同时更新 `OPENWRT_COMMIT`、`KWRT_COMMIT`、5 个 `FEED_*_COMMIT` 以及 `CACHE_MIXKEY`（例如改成 `subao_mt7981-k<新内核patch>-official-feeds`），避免复用旧内核/旧 feed 的工具链缓存。
