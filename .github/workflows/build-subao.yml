@@ -156,8 +156,8 @@ jobs:
           grep -q '^PKG_BUILD_DEPENDS:=golang/host$' package/feeds/kiddin9/xray-core/Makefile
           sed -i 's#^PKG_BUILD_DEPENDS:=golang/host$#PKG_BUILD_DEPENDS:=golang1.27/host#' package/feeds/kiddin9/xray-core/Makefile
           grep -q '^PKG_BUILD_DEPENDS:=golang1.27/host$' package/feeds/kiddin9/xray-core/Makefile
-          grep -q '^GO_VERSION_MAJOR_MINOR:=1.27$' package/feeds/packages/lang/golang/golang1.27/Makefile
-          grep -q '^GO_VERSION_PATCH:=4$' package/feeds/packages/lang/golang/golang1.27/Makefile
+          grep -q '^GO_VERSION_MAJOR_MINOR:=1.27$' feeds/packages/lang/golang/golang1.27/Makefile
+          grep -q '^GO_VERSION_PATCH:=4$' feeds/packages/lang/golang/golang1.27/Makefile
 
           cp -f devices/common/.config .config
           echo >> .config
