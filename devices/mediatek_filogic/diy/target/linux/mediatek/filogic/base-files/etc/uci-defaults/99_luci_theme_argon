@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# 首次启动时把 LuCI 默认主题设为 Argon。
+# luci-theme-argon 自带的 30_luci-theme-argon 只注册主题，不会切换默认主题；
+# 此脚本在它之后执行，写入 mediaurlbase 并确保主题注册项存在。
+if [ -d /www/luci-static/argon ]; then
+	uci set luci.themes.Argon='/luci-static/argon'
+	uci set luci.main.mediaurlbase='/luci-static/argon'
+	uci commit luci
+fi
+
+exit 0
