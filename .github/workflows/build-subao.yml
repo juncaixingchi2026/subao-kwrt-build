@@ -135,6 +135,8 @@ jobs:
           cp -Rf devices/common/diy/. ./
           cp -Rf devices/$TARGET/diy/. ./
           ls -l target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+          test -f target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
+          cat target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
 
           # 应用 Kwrt mediatek_filogic 补丁 + SUBAO 补丁
           cp -rn devices/common/patches devices/$TARGET/ 2>/dev/null || true
@@ -206,10 +208,11 @@ jobs:
           # 强制校验网页管理界面和常用 LuCI 插件确实被 defconfig 保留，
           # 避免再出现“固件能启动但没有 Web 服务”的情况。
           MISSING_LUCI=0
-          for pkg in luci luci-base luci-theme-bootstrap luci-app-firewall \
+          for pkg in luci luci-light luci-base luci-mod-admin-full luci-compat \
+                     luci-theme-bootstrap luci-app-firewall \
                      luci-app-package-manager luci-app-upnp luci-app-quickactions \
                      luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
-                     uhttpd uhttpd-mod-ubus; do
+                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode; do
             if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
               echo "::error::必备的 Web/LuCI 包 ${pkg} 未启用"
               MISSING_LUCI=1
@@ -296,10 +299,11 @@ jobs:
           echo "=== Web / LuCI packages in $MANIFEST ==="
           grep -E '^(luci|uhttpd|nginx)' "$MANIFEST" | sort || true
           MISSING_MANIFEST=0
-          for pkg in luci luci-base luci-light luci-theme-bootstrap luci-app-firewall \
+          for pkg in luci luci-light luci-base luci-mod-admin-full luci-compat \
+                     luci-theme-bootstrap luci-app-firewall \
                      luci-app-package-manager luci-app-upnp luci-app-quickactions \
                      luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
-                     uhttpd uhttpd-mod-ubus; do
+                     rpcd-mod-ucode uhttpd uhttpd-mod-ubus uhttpd-mod-ucode; do
             if ! grep -q "^${pkg} " "$MANIFEST"; then
               echo "::error::固件 manifest 中缺少 ${pkg}，Web 管理界面/插件不完整"
               MISSING_MANIFEST=1
