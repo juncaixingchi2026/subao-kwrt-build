@@ -150,6 +150,15 @@ jobs:
           chmod +x devices/common/diy.sh
           /bin/bash devices/common/diy.sh
 
+          # kiddin9 的 xray-core 26.11.9 在 go.mod 中要求 Go >= 1.27，而固定 feeds 的默认
+          # Go 为 1.26.11；GOTOOLCHAIN=local 下会直接失败。仅对 xray-core 改用固定 feeds
+          # 自带的 golang1.27（1.27.4），sing-box 等继续使用默认 Go 1.26.11。
+          grep -q '^PKG_BUILD_DEPENDS:=golang/host$' package/feeds/kiddin9/xray-core/Makefile
+          sed -i 's#^PKG_BUILD_DEPENDS:=golang/host$#PKG_BUILD_DEPENDS:=golang1.27/host#' package/feeds/kiddin9/xray-core/Makefile
+          grep -q '^PKG_BUILD_DEPENDS:=golang1.27/host$' package/feeds/kiddin9/xray-core/Makefile
+          grep -q '^GO_VERSION_MAJOR_MINOR:=1.27$' package/feeds/packages/lang/golang/golang1.27/Makefile
+          grep -q '^GO_VERSION_PATCH:=4$' package/feeds/packages/lang/golang/golang1.27/Makefile
+
           cp -f devices/common/.config .config
           echo >> .config
           cat devices/$TARGET/.config >> .config
@@ -344,6 +353,7 @@ jobs:
 
       - name: Compile firmware
         run: |
+          set -euo pipefail
           cd openwrt
           echo "Build started at: $(date)"
           make -j"$(( $(nproc) + 1 ))" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
@@ -364,11 +374,24 @@ jobs:
       - name: Collect failure log
         if: failure()
         run: |
-          if [ -f build.log ]; then
-            tail -n 3000 build.log > build-failure.log
-          else
-            echo "Job failed before build.log was created; check the Actions log above." > build-failure.log
-          fi
+          {
+            if [ -f build.log ]; then
+              tail -n 3000 build.log
+            else
+              echo "Job failed before build.log was created; check the Actions log above."
+            fi
+            echo
+            echo "=== Recent OpenWrt per-package logs ==="
+            if [ -d openwrt/logs ]; then
+              find openwrt/logs -type f -name '*.txt' -printf '%T@ %p\n' 2>/dev/null \
+                | sort -n | tail -n 8 | cut -d' ' -f2- \
+                | while read -r log; do
+                    echo "----- $log -----"
+                    tail -n 150 "$log"
+                  done
+            fi
+          } > build-failure.log
+          ls -l build-failure.log
 
       - name: Upload failure log
         if: failure()
