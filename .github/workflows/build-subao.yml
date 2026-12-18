@@ -167,6 +167,12 @@ jobs:
           cat target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
           test -f target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
           cat target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
+          test -f target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+          sh -n target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+          cat target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+          # ubi 分区从 0x580000 开始，长度 0x6100000（97 MiB），正好结束于 config2 (0x6680000)
+          grep -q 'reg = <0x580000 0x6100000>;' target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+          test "$((0x580000 + 0x6100000))" -eq "$((0x6680000))"
 
           # 应用 Kwrt mediatek_filogic 补丁 + SUBAO 补丁
           cp -rn devices/common/patches devices/$TARGET/ 2>/dev/null || true
@@ -188,7 +194,7 @@ jobs:
             UBINIZE_OPTS := -E 5
             BLOCKSIZE := 128k
             PAGESIZE := 2048
-            IMAGE_SIZE := 65536k
+            IMAGE_SIZE := 99328k
             KERNEL_IN_UBI := 1
             IMAGES := sysupgrade.bin
             IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
@@ -196,6 +202,7 @@ jobs:
           TARGET_DEVICES += subao_mt7981
           EOF
           grep -A3 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk
+          grep -A15 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk | grep -q 'IMAGE_SIZE := 99328k'
           grep -n 'subao,mt7981' target/linux/mediatek/filogic/base-files/etc/board.d/02_network
 
       - name: Configure with defconfig
@@ -255,6 +262,38 @@ jobs:
             MISSING_LUCI=1
           fi
           if [ "$MISSING_LUCI" -ne 0 ]; then
+            exit 1
+          fi
+
+          echo "=== PassWall / UBI packages ==="
+          grep -E '^CONFIG_(PACKAGE_(luci-app-passwall|sing-box|xray-core|dnsmasq-full|ubi-utils)|XRAY_CORE_NAIVE)' .config | sort || true
+
+          MISSING_EXTRA=0
+          for pkg in luci-app-passwall sing-box xray-core dnsmasq-full \
+                     kmod-tun kmod-inet-diag kmod-netlink-diag \
+                     kmod-nft-socket kmod-nft-tproxy nftables ipt2socks ubi-utils; do
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::期望的 PassWall/UBI 包 ${pkg} 未启用"
+              MISSING_EXTRA=1
+            fi
+          done
+          for sym in CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray \
+                     CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox \
+                     CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy; do
+            if ! grep -q "^${sym}=y" .config; then
+              echo "::error::PassWall 选项 ${sym} 未启用"
+              MISSING_EXTRA=1
+            fi
+          done
+          if grep -q '^CONFIG_XRAY_CORE_NAIVE=y' .config; then
+            echo "::error::CONFIG_XRAY_CORE_NAIVE 不应启用"
+            MISSING_EXTRA=1
+          fi
+          if grep -q '^CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview=y' .config; then
+            echo "::error::luci-app-passwall_INCLUDE_Geoview 已关闭以控制镜像体积，defconfig 后不应重新启用"
+            MISSING_EXTRA=1
+          fi
+          if [ "$MISSING_EXTRA" -ne 0 ]; then
             exit 1
           fi
 
@@ -360,6 +399,8 @@ jobs:
           fi
           echo "=== Web / LuCI packages in $MANIFEST ==="
           grep -E '^(luci|uhttpd|nginx|kernel )' "$MANIFEST" | sort || true
+          echo "=== PassWall / UBI packages in $MANIFEST ==="
+          grep -E '^(luci-app-passwall|sing-box|xray-core|dnsmasq-full|ubi-utils|kmod-inet-diag|kmod-netlink-diag|kmod-tun|kmod-nft-socket|kmod-nft-tproxy|nftables|ipt2socks) ' "$MANIFEST" | sort || true
           MISSING_MANIFEST=0
           if ! grep -q "^kernel - ${LINUX_VERSION}" "$MANIFEST"; then
             echo "::error::固件 manifest 中的内核版本不是期望的 ${LINUX_VERSION}，会与 Kwrt 包仓库 ABI 不匹配"
@@ -378,6 +419,25 @@ jobs:
               MISSING_MANIFEST=1
             fi
           done
+          for pkg in luci-app-passwall sing-box xray-core dnsmasq-full ubi-utils \
+                     kmod-tun kmod-inet-diag kmod-netlink-diag \
+                     kmod-nft-socket kmod-nft-tproxy nftables ipt2socks; do
+            if ! grep -q "^${pkg} " "$MANIFEST"; then
+              echo "::error::固件 manifest 中缺少 ${pkg}，PassWall/UBI 支持不完整"
+              MISSING_MANIFEST=1
+            fi
+          done
+          SYSUPGRADE_BIN=$(ls -1 *subao*sysupgrade.bin 2>/dev/null | head -n 1 || true)
+          if [ -n "$SYSUPGRADE_BIN" ]; then
+            SYSUPGRADE_SIZE=$(stat -c%s "$SYSUPGRADE_BIN")
+            echo "sysupgrade image size: ${SYSUPGRADE_SIZE} bytes"
+            # 从旧 64 MiB UBI 布局（Build #14 及之前）执行 sysupgrade 时，新 kernel+rootfs
+            # 必须能写入旧 ubi 分区，并为 rootfs_data/sysupgrade.tgz 留足空间。
+            if [ "$SYSUPGRADE_SIZE" -gt $((56 * 1024 * 1024)) ]; then
+              echo "::error::sysupgrade 镜像 ${SYSUPGRADE_SIZE} 字节超过旧 64MiB UBI 安全升级阈值 56MiB，请先确认旧布局升级空间"
+              MISSING_MANIFEST=1
+            fi
+          fi
           if [ "$MISSING_MANIFEST" -ne 0 ]; then
             exit 1
           fi
@@ -387,6 +447,14 @@ jobs:
             echo ""
             echo "- Kernel: \`${LINUX_VERSION}\` (matches \`dl.openwrt.ai\` target feed)"
             echo "- Default LuCI theme: \`luci-theme-argon\`"
+            echo "- UBI layout: 97 MiB (\`reg = <0x580000 0x6100000>\`, ends at \`config2\` \`0x6680000\`)"
+            echo "- Rootfs expansion: \`79_expand_rootfs_data\` migrates old 64 MiB overlay to full UBI size on first boot"
+            echo "- Preinstalled proxy stack: \`luci-app-passwall\` + \`sing-box\` + \`xray-core\`"
+            echo ""
+            echo "### PassWall / UBI packages"
+            echo '```text'
+            grep -E '^(luci-app-passwall|sing-box|xray-core|dnsmasq-full|ubi-utils|kmod-tun|kmod-inet-diag|kmod-netlink-diag) ' "$MANIFEST" | sort || true
+            echo '```'
             echo ""
             echo '```text'
             echo "$SUBAO_FILES"

@@ -14,9 +14,14 @@
         ├── .config                  # 只启用 subao_mt7981，关闭全量 profile/kmod
         ├── diy/
         │   ├── target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
-        │   └── target/linux/mediatek/filogic/base-files/etc/uci-defaults/
-        │       ├── 99_luci_theme_argon   # 首次启动把 Argon 设为默认 LuCI 主题
-        │       └── 99_luci_ucode_prefix  # 首次启动写入 uhttpd ucode_prefix
+        │   └── target/linux/mediatek/
+        │       ├── dts/mt7981b-subao-mt7981.dts
+        │       └── filogic/base-files/
+        │           ├── etc/uci-defaults/
+        │           │   ├── 99_luci_theme_argon   # 首次启动把 Argon 设为默认 LuCI 主题
+        │           │   └── 99_luci_ucode_prefix  # 首次启动写入 uhttpd ucode_prefix
+        │           └── lib/preinit/
+        │               └── 79_expand_rootfs_data # 首次启动把旧 64MiB 的 rootfs_data 迁移/扩展到完整 97MiB UBI
         └── patches/
             └── zz-subao-mt7981.patch
 ```
@@ -28,6 +33,8 @@
 - `.config`：启用 `subao_mt7981`，关闭 `TARGET_MULTI_PROFILE` / `TARGET_ALL_PROFILES` / `ALL_NONSHARED` / `ALL_KMODS`，避免云主机上编译全部设备导致超时；同时关闭 `luci-nginx`，改用 OpenWrt 标准的 uhttpd 版 LuCI（`luci` / `luci-base` / `uhttpd` / `uhttpd-mod-ubus` / `uhttpd-mod-ucode` 及常用 `luci-app-*` 插件全部显式选中），并显式选中 `luci-theme-argon`（同时保留 `luci-theme-bootstrap`，它仍是 `luci-light` 的依赖）。
 - `99_luci_ucode_prefix`：首次启动时执行的 uci-defaults 脚本，为 uhttpd 写入 `ucode_prefix`，确保 OpenWrt 25.12 的 ucode 版 LuCI 能通过 `uhttpd-mod-ucode` 正常运行。
 - `99_luci_theme_argon`：首次启动时执行的 uci-defaults 脚本，把 `luci.main.mediaurlbase` 设为 `/luci-static/argon`（Argon 自带的 `30_luci-theme-argon` 只注册主题、不会切换默认主题）。
+- `79_expand_rootfs_data`：preinit 阶段的可选迁移脚本，专门处理从旧 64 MiB `ubi` 布局升级到新 97 MiB 布局后 `rootfs_data` 仍是旧容量的问题（详见下文“UBI 最大化 + 内置 PassWall”）。
+- `.config` 另外显式预选了 `luci-app-passwall`（开启 Xray、sing-box、nftables 透明代理）、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`；`CONFIG_XRAY_CORE_NAIVE` 保持关闭；为控制镜像体积、保证仍能写入旧 64 MiB UBI 完成升级，显式关闭了可选的 `INCLUDE_Geoview`（会额外带入约 3 MB 压缩包）。
 
 ## 云编译步骤（不需要 Fork Kwrt，也不需要配置 Secrets）
 
@@ -59,6 +66,7 @@ devices/mediatek_filogic/.config
 devices/mediatek_filogic/diy/target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
 devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_theme_argon
 devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/etc/uci-defaults/99_luci_ucode_prefix
+devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
 devices/mediatek_filogic/patches/zz-subao-mt7981.patch
 ```
 
@@ -168,6 +176,39 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 
 失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，方便定位；也可以直接看 Actions 日志。
 
+### UBI 最大化 + 内置 PassWall（第 15 次运行起）
+
+为了一次性解决 overlay 空间不足和刷机后再装 PassWall 可能失败的问题，本仓库做了以下改动：
+
+1. **最大化 `ubi` 分区（97 MiB）**
+   - DTS 中 `ubi` 从 `reg = <0x580000 0x4000000>`（64 MiB）改为 `reg = <0x580000 0x6100000>`（97 MiB），结束地址正好是 `0x6680000`，紧邻保留的 `config2`（`0x6680000 +0x100000`）。
+   - 这会吸收原厂布局中 `ubi` 与 `config2` 之间未使用的 33 MiB 空档（原 `firmware_backup` / `zrsave` 区域）。**刷机前必须完整备份原厂全部分区（尤其 `factory`）并确认串口/U-Boot 救砖手段**。
+   - `filogic.mk` 的 `IMAGE_SIZE` 同步改为 `99328k`（= `0x6100000` 字节），与 DTS 分区大小一致。
+2. **预编译 PassWall**
+   - 固件内置 `luci-app-passwall`、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils` 及 PassWall 依赖的 nftables/kmod 包；PassWall 默认配置为未启用（`option enabled '0'`），首次启动不会改动现有网络，配置好节点后再启用即可。可选组件 Geoview 因体积较大（约 3 MB 压缩包）而关闭，其余 PassWall 默认组件（SmartDNS、ShadowsocksR-libev、Simple-Obfs 等）保持默认。
+   - 工作流在 `defconfig` 后和最终 `.manifest` 中都会校验这些包及 `INCLUDE_Xray` / `INCLUDE_SingBox` / `Nftables_Transparent_Proxy` 选项，并检查 `sysupgrade.bin` 不超过旧 64 MiB UBI 布局的安全升级阈值（56 MiB），避免从 Build #14 升级时旧布局写不下。
+3. **首次启动自动扩展 `rootfs_data`（`79_expand_rootfs_data`）**
+   - 仅把 UBI 的 `rootfs_data` 卷调大并不足以扩大已有 UBIFS：UBIFS 在格式化时把 `max_leb_cnt` 写入超级块，之后挂载不会超过旧上限。
+   - 从旧 64 MiB 布局 sysupgrade 时，旧固件的 `nand.sh` 仍会按旧 DTB 创建旧大小的 `rootfs_data`；新内核以 97 MiB DTB 启动后会多出约 33 MiB 空闲 PEB。`79_expand_rootfs_data` 在 `80_mount_root` 之前运行：发现空闲 PEB ≥ 4 MiB 时，把旧 `rootfs_data` 内容（包括配置备份 `/sysupgrade.tgz`）完整打包到 `/tmp`（tmpfs），校验归档后删除旧卷，用 `ubimkvol -m` 在完整 UBI 上重建卷，挂载让内核按新容量自动格式化 UBIFS，再把内容原样恢复并卸载；随后 `80_mount_root` 正常挂载 overlay 并完成配置恢复。
+   - 脚本设计为非致命：旧卷挂载/打包/校验/卸载失败都会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建后挂载/解包阶段的极少数失败会留下一个全新空 overlay 并继续启动（此时原 overlay 内容不再保留，归档仅暂存在 `/tmp` 直到重启，但不会变砖，可通过串口/首次启动重新配置）。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
+   - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 97 MiB UBI 的可用容量。
+
+设备端自检命令：
+
+```sh
+uname -r
+ubinfo -a
+df -h
+opkg list-installed | grep -E 'passwall|sing-box|xray|ubi-utils|dnsmasq'
+fw4 check
+fw4 reload
+logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n 80
+```
+
+- 正常情况下 `/overlay` 容量应远大于旧的 64 MiB 布局，`opkg list-installed` 应包含 `luci-app-passwall`（固定 kiddin9 提交中的 `26.12.1-r412`）、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`。
+- 如果自动迁移因异常未生效：设备仍会使用旧容量的 overlay 正常启动，**不要手工删除 `rootfs_data` 或强行重刷**；先保存 `logread`、`ubinfo -a`、`df -h` 输出，并通过串口/U-Boot 和全盘备份确认后再处理。
+- 不要执行 `opkg upgrade` 做全量升级；如需验证源，只执行 `opkg update`。
+
 ## 工作流做了什么
 
 1. 按顶部固定的 `OPENWRT_COMMIT` 浅克隆 OpenWrt `openwrt-25.12`（`5b958f8646`，内核 `6.12.121`）。
@@ -176,15 +217,16 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 4. 在 `diy.sh` 执行前把 `feeds.conf.default` 写成带 `^<commit>` 的固定版本（`packages` / `luci` / `routing` / `video` / `kiddin9`），并从复制过来的 `devices/common/diy.sh` 中移除未固定的 `kiddin9` 追加行和 `telephony` 删除行。
 5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制）。
 6. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
-7. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS、`99_luci_ucode_prefix` 和 `99_luci_theme_argon` uci-defaults），并校验两个 uci-defaults 文件存在。
+7. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS、`79_expand_rootfs_data` preinit 脚本和 `99_luci_ucode_prefix` / `99_luci_theme_argon` uci-defaults），并校验 preinit 脚本语法以及 `ubi` 分区 `reg = <0x580000 0x6100000>` 的起止地址与 `config2` 对齐。
 8. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
-9. 向 `filogic.mk` 末尾追加 `Device/subao_mt7981` 定义。
+9. 向 `filogic.mk` 末尾追加 `Device/subao_mt7981` 定义（`IMAGE_SIZE := 99328k`）。
 10. `make defconfig`，关闭通用 wireless kmod 后再 `make defconfig`，并校验：
     - 只启用了 `subao_mt7981` 一个设备；
-    - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、`luci-theme-argon`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 以及 Argon 运行依赖（`wget-ssl`、`ca-bundle`、`jsonfilter`、`ucode-mod-math`、`flock`、`coreutils`、`coreutils-timeout`）在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用。
+    - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、`luci-theme-argon`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 以及 Argon 运行依赖（`wget-ssl`、`ca-bundle`、`jsonfilter`、`ucode-mod-math`、`flock`、`coreutils`、`coreutils-timeout`）在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用；
+    - `luci-app-passwall`、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`、`kmod-tun`、`kmod-inet-diag`、`kmod-netlink-diag`、`kmod-nft-socket`、`kmod-nft-tproxy`、`nftables`、`ipt2socks` 均为 `=y`，PassWall 的 Xray/sing-box/nftables 选项已启用，`CONFIG_XRAY_CORE_NAIVE` 与可选的 `INCLUDE_Geoview` 未启用。
 11. 校验 5 个 feed 的 checkout 提交与固定值一致，从 `kernel-6.12` 推导 `LINUX_VERSION`，并实测 `https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz` 返回 HTTP 200。
 12. `make -j` 编译。
-13. 校验最终固件 `.manifest`：`kernel` 版本以 `${LINUX_VERSION}` 开头（应为 `6.12.121`），并且包含上述 LuCI/uhttpd/LuCI 插件、`luci-theme-argon` 及其依赖；缺失则失败且不上传产物。
+13. 校验最终固件 `.manifest`：`kernel` 版本以 `${LINUX_VERSION}` 开头（应为 `6.12.121`），包含上述 LuCI/uhttpd/LuCI 插件、`luci-theme-argon` 及其依赖，并包含 PassWall/sing-box/xray-core/dnsmasq-full/ubi-utils 及所需 kmod；同时检查 `sysupgrade.bin` 不超过旧 64 MiB UBI 的安全升级阈值（56 MiB）。缺失则失败且不上传产物。
 14. 上传 `*subao*` 固件和 `sha256sums`。
 
 ## 已配置的硬件映射
@@ -195,12 +237,12 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 - WAN：`gmac1` 2500base-x → EN8811H（MDIO 地址 15，PHY ID `03a2.a411`）
 - EN8811H 驱动包：`kmod-phy-airoha-en8811h`（自动依赖 `airoha-en8811h-firmware`）
 - Flash：SPI-NAND + NMBM
-- 分区沿用原厂 DTS：
+- 分区基于原厂 DTS（`ubi` 已扩大到 97 MiB）：
   - `bl2` 0x00000 +0x100000
   - `u-boot-env` 0x100000 +0x80000
   - `factory` 0x180000 +0x200000
   - `fip` 0x380000 +0x200000
-  - `ubi` 0x580000 +0x4000000
+  - `ubi` 0x580000 +0x6100000（97 MiB，结束于 0x6680000）
   - `config2` 0x6680000 +0x100000
 - LED：
   - `led_wan_internet` GPIO5 低有效
@@ -225,8 +267,8 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    ```
    或调整 RX/TX polarity。
 3. **MAC 偏移**：`factory` 中暂按常见 `0x24` / `0x2a` 配置，请以真实 `Factory` 分区 dump 为准。
-4. **分区布局**：`ubi` 结束于 `0x4580000`，而 `config2` 从 `0x6680000` 开始，中间有空档，建议用原厂系统 `cat /proc/mtd` 核对。
-5. **刷机安全**：首次刷机建议先备份原厂全部分区（尤其 `factory` 校准数据），并确认有串口/救砖手段，再从原厂固件或 U-Boot 刷入 OpenWrt/Kwrt。不要直接照搬其他机型的 factory 镜像。
+4. **分区布局（已最大化 `ubi`）**：`ubi` 原为 `0x580000 +0x4000000`（64 MiB，结束于 `0x4580000`），与 `config2`（`0x6680000`）之间原有 33 MiB 空档（原厂 `firmware_backup` / `zrsave` 等区域）。现已改为 `0x580000 +0x6100000`（97 MiB，结束于 `0x6680000`）。**刷机前务必完整备份原厂全部分区并确认串口/U-Boot 救砖手段**；DTS 分区表建议与原厂 `cat /proc/mtd` 核对后再刷。
+5. **刷机安全**：首次刷机建议先备份原厂全部分区（尤其 `factory` 校准数据），并确认有串口/救砖手段，再从原厂固件或 U-Boot 刷入 OpenWrt/Kwrt。不要直接照搬其他机型的 factory 镜像。从旧 64 MiB 布局（Build #14 及之前）通过 sysupgrade 升级到 97 MiB 布局时，新镜像必须能写入旧 UBI，首次启动再由 `79_expand_rootfs_data` 自动迁移扩展 overlay；升级后请检查 `ubinfo -a` 与 `df -h`。
 6. **WIFI EEPROM**：当前 DTS 按 OpenWrt 25.12 的 nvmem 写法，从 `factory` 分区偏移 `0x0`（长度 `0x1000`）读取 `eeprom@0`；如果原厂校准数据偏移不同，需要调整 `eeprom_factory_0` 的 `reg`。
 7. 本项目已经关闭 `ALL_NONSHARED` / `ALL_KMODS` 和多 profile，只编当前 profile 以及 `.config` 中明确选中的包。如果以后需要其它额外插件/kmod，在 `.config` 里追加对应 `CONFIG_PACKAGE_xxx=y`，或改 `DEVICE_PACKAGES`。
 8. **Web 界面 / Argon 主题 / `opkg update` 自检**：设备启动后访问 `http://10.0.0.1/`（Kwrt 默认把 LAN 改为 `10.0.0.1`；若原配置保留则是原 LAN IP），页面应直接显示 Argon 主题。也可以串口/SSH 执行：
@@ -237,9 +279,13 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    uci show luci.main.mediaurlbase
    uci show luci.themes
    opkg list-installed | grep -E '^(luci|uhttpd|luci-theme-argon)'
+   opkg list-installed | grep -E 'passwall|sing-box|xray|ubi-utils'
    opkg update
    opkg install luci-app-ttyd      # 示例：任选一个插件验证可自由安装
-   logread | grep -iE 'uhttpd|opkg'
+   ubinfo -a
+   df -h
+   fw4 check
+   logread | grep -iE 'uhttpd|opkg|expand_rootfs_data|passwall|fw4' | tail -n 80
    ```
    正常情况下应看到 `uhttpd` 运行、`/www/cgi-bin/luci` 和 `/usr/lib/uhttpd_ucode.so` 存在、`uci show uhttpd.main.ucode_prefix` 输出 `uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'`（`99_luci_ucode_prefix` 首次启动成功后会被自动删除，这是正常的），`uci show luci.main.mediaurlbase` 输出 `/luci-static/argon`，且 `opkg list-installed` 包含 `luci`、`luci-light`、`luci-base`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode`、`luci-theme-argon` 及常用 `luci-app-*` 插件。`opkg update` 应全部返回 `200` 且没有 `404`，`opkg install` 可正常完成。
 
