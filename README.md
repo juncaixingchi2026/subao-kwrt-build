@@ -190,7 +190,7 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 3. **首次启动自动扩展 `rootfs_data`（`79_expand_rootfs_data`）**
    - 仅把 UBI 的 `rootfs_data` 卷调大并不足以扩大已有 UBIFS：UBIFS 在格式化时把 `max_leb_cnt` 写入超级块，之后挂载不会超过旧上限。
    - 从旧 64 MiB 布局 sysupgrade 时，旧固件的 `nand.sh` 仍会按旧 DTB 创建旧大小的 `rootfs_data`；新内核以 97 MiB DTB 启动后会多出约 33 MiB 空闲 PEB。`79_expand_rootfs_data` 在 `80_mount_root` 之前运行：发现空闲 PEB ≥ 4 MiB 时，把旧 `rootfs_data` 内容（包括配置备份 `/sysupgrade.tgz`）完整打包到 `/tmp`（tmpfs），校验归档后删除旧卷，用 `ubimkvol -m` 在完整 UBI 上重建卷，挂载让内核按新容量自动格式化 UBIFS，再把内容原样恢复并卸载；随后 `80_mount_root` 正常挂载 overlay 并完成配置恢复。
-   - 任何一步失败（旧卷挂载失败、`/tmp` 空间不足、打包校验失败、卸载/重建/恢复失败等）都会保留旧卷或回退到旧大小卷并继续启动，不会让设备变砖。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
+   - 脚本设计为非致命：旧卷挂载/打包/校验/卸载失败都会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建后挂载/解包阶段的极少数失败会留下一个全新空 overlay 并继续启动（此时原 overlay 内容不再保留，归档仅暂存在 `/tmp` 直到重启，但不会变砖，可通过串口/首次启动重新配置）。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
    - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 97 MiB UBI 的可用容量。
 
 设备端自检命令：
