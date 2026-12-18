@@ -176,7 +176,7 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 
 失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，并附带最近修改的 OpenWrt 单包日志（`openwrt/logs/**/*.txt`），方便定位；也可以直接看 Actions 日志。
 
-第 15、16 次构建的两次失败均已定位并修正：第 15 次是校验脚本误把虚拟包名 `nftables` 当作实际包名（固定 feeds 中实际安装的是提供 `nftables` 能力的 `nftables-json`）；第 16 次编译时 `xray-core 26.11.9` 的 `go.mod` 要求 `go 1.27`，而固定 feeds 默认 Go 为 `1.26.11`，在 `GOTOOLCHAIN=local` 下直接失败。现在仅把 `xray-core` 的构建依赖切换为固定 feeds 自带的 `golang1.27`（`1.27.4`），`sing-box` 仍使用默认 Go `1.26.11`。
+第 15、16、17 次构建的失败均已定位并修正：第 15 次是校验脚本误把虚拟包名 `nftables` 当作实际包名（固定 feeds 中实际安装的是提供 `nftables` 能力的 `nftables-json`）；第 16 次编译时 `xray-core 26.11.9` 的 `go.mod` 要求 `go 1.27`，而固定 feeds 默认 Go 为 `1.26.11`，在 `GOTOOLCHAIN=local` 下直接失败；第 17 次只是新增的 `golang1.27/Makefile` 校验路径写成了 `package/feeds/...`，实际应在 `feeds/packages/...`。现在仅把 `xray-core` 的构建依赖切换为固定 feeds 自带的 `golang1.27`（`1.27.4`），`sing-box` 仍使用默认 Go `1.26.11`。
 
 ### UBI 最大化 + 内置 PassWall（第 15 次运行起）
 
@@ -194,6 +194,20 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    - 从旧 64 MiB 布局 sysupgrade 时，旧固件的 `nand.sh` 仍会按旧 DTB 创建旧大小的 `rootfs_data`；新内核以 97 MiB DTB 启动后会多出约 33 MiB 空闲 PEB。`79_expand_rootfs_data` 在 `80_mount_root` 之前运行：发现空闲 PEB ≥ 4 MiB 时，把旧 `rootfs_data` 内容（包括配置备份 `/sysupgrade.tgz`）完整打包到 `/tmp`（tmpfs），校验归档后删除旧卷，用 `ubimkvol -m` 在完整 UBI 上重建卷，挂载让内核按新容量自动格式化 UBIFS，再把内容原样恢复并卸载；随后 `80_mount_root` 正常挂载 overlay 并完成配置恢复。
    - 脚本设计为非致命：旧卷挂载/打包/校验/卸载失败都会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建后挂载/解包阶段的极少数失败会留下一个全新空 overlay 并继续启动（此时原 overlay 内容不再保留，归档仅暂存在 `/tmp` 直到重启，但不会变砖，可通过串口/首次启动重新配置）。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
    - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 97 MiB UBI 的可用容量。
+
+#### 第 18 次运行（97 MiB UBI + 内置 PassWall，已成功）
+
+2026-12-19 第 18 次运行（提交 `63009cd410388f667debd7c84a13e4a94965c228`）**已成功**（总耗时约 1 小时 4 分钟，得益于 Build #16 留下的编译缓存）：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50335201319
+- Artifact：`kwrt-25.12-subao_mt7981-18`（id `17248538519`，83,236,126 字节，约 79.4 MB，2027-01-17 过期）
+- 镜像文件：`kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin` **44,830,981 字节（约 42.75 MiB）**，低于旧 64 MiB UBI 布局的 56 MiB 安全升级阈值（余量约 13.25 MiB）；`kwrt-mediatek-filogic-subao_mt7981-initramfs-kernel.bin` 约 37 MB；`.manifest` 8.1 KB
+- 最终 manifest 校验通过，新增内容包含：
+  - `kernel - 6.12.121~1-r1`
+  - `luci-app-passwall - 26.12.1-r412`、`sing-box - 1.14.8-r41`、`xray-core - 26.11.9-r34`、`dnsmasq-full - 2.93-r4`、`ubi-utils - 2.3.0-r1`
+  - `nftables-json - 1.1.6-r2`（提供 `nftables`）、`ipt2socks - 1.1.4-r1`、`kmod-tun` / `kmod-inet-diag` / `kmod-netlink-diag` / `kmod-nft-socket` / `kmod-nft-tproxy` 均为 `6.12.121-r1`
+  - 原有 `luci-theme-argon - 3.2.1-r53`、`uhttpd - 2026.11.05~93b05e0b-r1` 等全部保留
+- 编译日志显示 `golang1.26 host-compile`（供 `sing-box`）与 `golang1.27 host-compile`（供 `xray-core`）均成功，`xray-core` 和 `sing-box` 编译通过，`Build finished` 正常
 
 设备端自检命令：
 
