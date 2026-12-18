@@ -20,7 +20,8 @@
 
 - `build-subao.yml`：自动拉取 OpenWrt `openwrt-25.12` 和 Kwrt `25.12` 的 `devices/common`、`devices/mediatek_filogic`，用本项目文件覆盖后编译，只编 `subao_mt7981` 一个设备。
 - `mt7981b-subao-mt7981.dts`：SUBAO 的 DTS（网口 / LED / Key 按原 DTS 映射，其余使用 25.12 标准写法）。
-- `zz-subao-mt7981.patch`：向 `target/linux/mediatek/image/filogic.mk` 增加 `Device/subao_mt7981`，并在 `02_network` 中把 `subao,mt7981` 绑定为 LAN=`lan1~lan4`、WAN=`eth1`。
+- `zz-subao-mt7981.patch`：在 `02_network` 中把 `subao,mt7981` 绑定为 LAN=`lan1~lan4`、WAN=`eth1`。
+- `build-subao.yml` 在应用补丁后，会直接向 `target/linux/mediatek/image/filogic.mk` 末尾追加 `Device/subao_mt7981` 定义（不再依赖容易因上游更新而失效的 hunk 上下文）。
 - `.config`：启用 `subao_mt7981`，关闭 `TARGET_MULTI_PROFILE` / `TARGET_ALL_PROFILES` / `ALL_NONSHARED` / `ALL_KMODS`，避免云主机上编译全部设备导致超时。
 
 ## 云编译步骤（不需要 Fork Kwrt，也不需要配置 Secrets）
@@ -72,11 +73,21 @@ devices/mediatek_filogic/patches/zz-subao-mt7981.patch
 kwrt-25.12-subao_mt7981-<run_number>
 ```
 
-解压后得到类似：
+解压后得到：
 
 ```text
-kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin
+kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin   # 正式刷机固件（约 16MB）
+kwrt-mediatek-filogic-subao_mt7981-initramfs-kernel.bin      # initramfs 临时引导固件（约 15MB）
+kwrt-mediatek-filogic-subao_mt7981.manifest
+sha256sums
 ```
+
+### 已验证的云端构建
+
+2026-12-18 第 10 次运行（commit `601094c`）已成功编译，耗时约 1 小时 31 分钟：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50246732591
+- Artifact：`kwrt-25.12-subao_mt7981-10`
 
 失败时也会上传 `build-failure-log-<run_number>`，里面有最后 3000 行编译日志，方便定位；也可以直接看 Actions 日志。
 
@@ -89,7 +100,8 @@ kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin
 5. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
 6. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS）。
 7. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
-8. `make defconfig`，并校验只启用了 `subao_mt7981` 一个设备。
+8. 向 `filogic.mk` 末尾追加 `Device/subao_mt7981` 定义。
+9. `make defconfig`，并校验只启用了 `subao_mt7981` 一个设备。
 9. `make -j` 编译。
 10. 上传 `*subao*` 固件和 `sha256sums`。
 
@@ -118,11 +130,11 @@ kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin
 
 ## 需要重点验证 / 可能还要改的地方
 
-1. **EN8811H reset GPIO**：当前按参考设计使用 `GPIO14` 低有效，并采用 25.12 上游 MR85X 的复位时序：
+1. **EN8811H reset GPIO**：当前按参考设计使用 `GPIO14` 低有效，复位时序为 200ms / 1s：
    ```dts
    reset-gpios = <&pio 14 GPIO_ACTIVE_LOW>;
-   reset-delay-us = <200000>;
-   reset-post-delay-us = <1000000>;
+   reset-assert-us = <200000>;
+   reset-deassert-us = <1000000>;
    ```
    如果 SUBAO 实际不是 GPIO14，修改 `phy15` 即可，改完 push 会自动重新云编译。
 2. **2.5G 协商异常时**：原 SDK DTS 里的 `airoha,polarity` / `airoha,surge` 是 MTK SDK 私有属性，主线驱动不识别。如果链路不通，可根据硬件尝试在 `phy15` 中加入：
@@ -133,8 +145,8 @@ kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin
 3. **MAC 偏移**：`factory` 中暂按常见 `0x24` / `0x2a` 配置，请以真实 `Factory` 分区 dump 为准。
 4. **分区布局**：`ubi` 结束于 `0x4580000`，而 `config2` 从 `0x6680000` 开始，中间有空档，建议用原厂系统 `cat /proc/mtd` 核对。
 5. **刷机安全**：首次刷机建议先备份原厂全部分区（尤其 `factory` 校准数据），并确认有串口/救砖手段，再从原厂固件或 U-Boot 刷入 OpenWrt/Kwrt。不要直接照搬其他机型的 factory 镜像。
-6. **WIFI EEPROM**：当前 DTS 为 `mediatek,mtd-eeprom = <&factory 0x0>`，如果原厂校准数据偏移不同，需要调整。
-7. 本项目已经关闭 `ALL_NONSHARED` / `ALL_KMODS`，只编设备默认包 + SUBAO 所需包。如果以后需要其它额外插件/kmod，在 `.config` 里追加对应 `CONFIG_PACKAGE_xxx=y`，或改 `DEVICE_PACKAGES`。
+6. **WIFI EEPROM**：当前 DTS 按 OpenWrt 25.12 的 nvmem 写法，从 `factory` 分区偏移 `0x0`（长度 `0x1000`）读取 `eeprom@0`；如果原厂校准数据偏移不同，需要调整 `eeprom_factory_0` 的 `reg`。
+7. 本项目已经关闭 `ALL_NONSHARED` / `ALL_KMODS` 和多 profile，只编当前 profile 以及 `.config` 中明确选中的包。如果以后需要其它额外插件/kmod，在 `.config` 里追加对应 `CONFIG_PACKAGE_xxx=y`，或改 `DEVICE_PACKAGES`。
 
 ## 说明
 
