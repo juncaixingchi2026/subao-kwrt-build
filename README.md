@@ -223,7 +223,7 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
 10. `make defconfig`，关闭通用 wireless kmod 后再 `make defconfig`，并校验：
     - 只启用了 `subao_mt7981` 一个设备；
     - `luci`、`luci-light`、`luci-base`、`luci-mod-admin-full`、`luci-compat`、`luci-theme-bootstrap`、`luci-theme-argon`、常用 `luci-app-*` 插件、`rpcd-mod-ucode`、`uhttpd`、`uhttpd-mod-ubus`、`uhttpd-mod-ucode` 以及 Argon 运行依赖（`wget-ssl`、`ca-bundle`、`jsonfilter`、`ucode-mod-math`、`flock`、`coreutils`、`coreutils-timeout`）在 `.config` 中均为 `=y`，且 `luci-nginx` 未被启用；
-    - `luci-app-passwall`、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`、`kmod-tun`、`kmod-inet-diag`、`kmod-netlink-diag`、`kmod-nft-socket`、`kmod-nft-tproxy`、`nftables`、`ipt2socks` 均为 `=y`，PassWall 的 Xray/sing-box/nftables 选项已启用，`CONFIG_XRAY_CORE_NAIVE` 与可选的 `INCLUDE_Geoview` 未启用。
+    - `luci-app-passwall`、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`、`kmod-tun`、`kmod-inet-diag`、`kmod-netlink-diag`、`kmod-nft-socket`、`kmod-nft-tproxy`、`nftables-json`（提供 `nftables`）、`ipt2socks` 均为 `=y`，PassWall 的 Xray/sing-box/nftables 选项已启用，`CONFIG_XRAY_CORE_NAIVE` 与可选的 `INCLUDE_Geoview` 未启用。
 11. 校验 5 个 feed 的 checkout 提交与固定值一致，从 `kernel-6.12` 推导 `LINUX_VERSION`，并实测 `https://dl.openwrt.ai/releases/25.12/targets/mediatek/filogic/${LINUX_VERSION}/Packages.gz` 返回 HTTP 200。
 12. `make -j` 编译。
 13. 校验最终固件 `.manifest`：`kernel` 版本以 `${LINUX_VERSION}` 开头（应为 `6.12.121`），包含上述 LuCI/uhttpd/LuCI 插件、`luci-theme-argon` 及其依赖，并包含 PassWall/sing-box/xray-core/dnsmasq-full/ubi-utils 及所需 kmod；同时检查 `sysupgrade.bin` 不超过旧 64 MiB UBI 的安全升级阈值（56 MiB）。缺失则失败且不上传产物。
