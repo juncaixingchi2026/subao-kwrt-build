@@ -195,6 +195,12 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    - 脚本设计为非致命：旧卷挂载/打包/校验/卸载失败都会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建后挂载/解包阶段的极少数失败会留下一个全新空 overlay 并继续启动（此时原 overlay 内容不再保留，归档仅暂存在 `/tmp` 直到重启，但不会变砖，可通过串口/首次启动重新配置）。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
    - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 97 MiB UBI 的可用容量。
 
+#### 登录页间距修复（Argon 3.x 经典登录布局）
+
+`luci-theme-argon 3.2.1-r53`（上游 3.x 的默认 `classic` 登录样式）在桌面高屏上会把登录表单垂直居中：`.login-page .login-form .form-login` 使用 `margin-block: auto; padding-block: 2rem;`，在 1290x894 视口中 `margin-block` 被解析为上下各 233px，导致 Logo 底部（y=100）到用户名输入框（y=365）之间出现约 265px 空白；而旧版 Argon 2.x 的登录表单紧跟 Logo 下方。该间距问题是 Argon 3.x 默认样式行为，不是 Kwrt 配置损坏，`centered` 样式则自带 `margin-block: 0; padding-block: 0;` 不受影响。
+
+修复方式：新增 `devices/mediatek_filogic/feed-patches/100-argon-login-spacing.patch`，在工作流中于编译前对 `feeds/kiddin9/luci-theme-argon` 的 `htdocs/luci-static/argon/css/base.css` 与 `less/sysauth.less` 打补丁，把经典布局的 `.form-login` 改为 `margin-block: 0; padding-block: 3.125rem 2rem;`（Logo 底部到用户名输入框约 50px，与顶部 50px 留白呼应，用户名/密码间距仍为 20px，登录按钮间距仍为 24px）。工作流会校验补丁已生效。已在浏览器实测确认经典布局恢复紧凑且 `centered` 样式不受影响。
+
 #### 第 18 次运行（97 MiB UBI + 内置 PassWall，已成功）
 
 2026-12-19 第 18 次运行（提交 `63009cd410388f667debd7c84a13e4a94965c228`）**已成功**（总耗时约 1 小时 4 分钟，得益于 Build #16 留下的编译缓存）：
@@ -231,7 +237,7 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
 2. 按 `KWRT_COMMIT` 稀疏拉取 Kwrt `25.12` 的 `devices/common` 和 `devices/mediatek_filogic`（`a25f04ce`，与 Kwrt 官方在线构建同期）；克隆后校验两者 `git rev-parse HEAD` 与固定值一致。
 3. 用本仓库的 `devices/` 覆盖 Kwrt 对应文件。
 4. 在 `diy.sh` 执行前把 `feeds.conf.default` 写成带 `^<commit>` 的固定版本（`packages` / `luci` / `routing` / `video` / `kiddin9`），并从复制过来的 `devices/common/diy.sh` 中移除未固定的 `kiddin9` 追加行和 `telephony` 删除行。
-5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制），然后把固定 kiddin9 提交中 `xray-core` 的 `PKG_BUILD_DEPENDS` 从 `golang/host` 改成固定 `packages` feed 自带的 `golang1.27/host`（Go `1.27.4`，满足其 `go.mod` 的 `go 1.27` 要求；`sing-box` 继续用默认 Go `1.26.11`）。
+5. 执行 Kwrt 的 `devices/common/diy.sh`（更新/安装全部固定 feed、应用 Kwrt 定制），然后把固定 kiddin9 提交中 `xray-core` 的 `PKG_BUILD_DEPENDS` 从 `golang/host` 改成固定 `packages` feed 自带的 `golang1.27/host`（Go `1.27.4`，满足其 `go.mod` 的 `go 1.27` 要求；`sing-box` 继续用默认 Go `1.26.11`）；随后对 `feeds/kiddin9/luci-theme-argon` 应用 `devices/mediatek_filogic/feed-patches/100-argon-login-spacing.patch`，消除 Argon 3.x 经典登录页 Logo 与账号/密码之间过大的空白并校验补丁已生效。
 6. 写入 `.config`（Kwrt 公共配置 + SUBAO 目标配置）。
 7. 执行 Kwrt 的 `devices/mediatek_filogic/diy.sh`，复制 `diy/` 文件（包含 SUBAO DTS、`79_expand_rootfs_data` preinit 脚本和 `99_luci_ucode_prefix` / `99_luci_theme_argon` uci-defaults），并校验 preinit 脚本语法以及 `ubi` 分区 `reg = <0x580000 0x6100000>` 的起止地址与 `config2` 对齐。
 8. 应用 Kwrt `devices/mediatek_filogic/patches/` 下的补丁 + 本项目 `zz-subao-mt7981.patch`。
