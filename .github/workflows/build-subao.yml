@@ -159,6 +159,16 @@ jobs:
           grep -q '^GO_VERSION_MAJOR_MINOR:=1.27$' feeds/packages/lang/golang/golang1.27/Makefile
           grep -q '^GO_VERSION_PATCH:=4$' feeds/packages/lang/golang/golang1.27/Makefile
 
+          # 修复 Argon 3.x 经典登录页在桌面端 Logo 与账号/密码之间空白过大的问题：
+          # 上游 .form-login 使用 margin-block:auto 做垂直居中，屏幕较高时会被推到页面中部。
+          # 改为紧跟 Logo 下方（顶部留 3.125rem，与品牌区间距一致），居中样式不受影响。
+          patch -d feeds/kiddin9/luci-theme-argon -p1 --no-backup-if-mismatch \
+            -i "$GITHUB_WORKSPACE/devices/$TARGET/feed-patches/100-argon-login-spacing.patch"
+          grep -A8 '^\.login-page \.login-form \.form-login {$' \
+            feeds/kiddin9/luci-theme-argon/htdocs/luci-static/argon/css/base.css \
+            | grep -q 'padding-block: 3.125rem 2rem;'
+          grep -q 'margin-block: 0;' feeds/kiddin9/luci-theme-argon/less/sysauth.less
+
           cp -f devices/common/.config .config
           echo >> .config
           cat devices/$TARGET/.config >> .config
