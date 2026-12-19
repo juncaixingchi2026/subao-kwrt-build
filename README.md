@@ -199,7 +199,18 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 
 `luci-theme-argon 3.2.1-r53`（上游 3.x 的默认 `classic` 登录样式）在桌面高屏上会把登录表单垂直居中：`.login-page .login-form .form-login` 使用 `margin-block: auto; padding-block: 2rem;`，在 1290x894 视口中 `margin-block` 被解析为上下各 233px，导致 Logo 底部（y=100）到用户名输入框（y=365）之间出现约 265px 空白；而旧版 Argon 2.x 的登录表单紧跟 Logo 下方。该间距问题是 Argon 3.x 默认样式行为，不是 Kwrt 配置损坏，`centered` 样式则自带 `margin-block: 0; padding-block: 0;` 不受影响。
 
-修复方式：在工作流中于编译前直接用 `sed` 修改 `feeds/kiddin9/luci-theme-argon` 的 `htdocs/luci-static/argon/css/base.css` 与 `less/sysauth.less`，把经典布局的 `.form-login` 改为 `margin-block: 0; padding-block: 3.125rem 2rem;`（Logo 底部到用户名输入框约 50px，与顶部 50px 留白呼应，用户名/密码间距仍为 20px，登录按钮间距仍为 24px）。工作流会在修改前后校验对应行已生效。已在浏览器实测确认经典布局恢复紧凑且 `centered` 样式不受影响。
+修复方式：在工作流中于编译前直接用 `sed` 修改 `feeds/kiddin9/luci-theme-argon` 的 `htdocs/luci-static/argon/css/base.css` 与 `less/sysauth.less`，把经典布局的 `.form-login` 改为 `margin-block: 0; padding-block: 3.125rem 2rem;`（Logo 底部到用户名输入框约 50px，与顶部 50px 留白呼应，用户名/密码间距仍为 20px，登录按钮间距仍为 24px）。工作流会在修改前后校验对应行已生效。已在浏览器实测确认经典布局恢复紧凑且 `centered` 样式不受影响。最初尝试的 `patch` 方式在 Build #20 因 `patch` 上下文/行尾匹配失败，改为 `sed` 后 Build #22 通过修改与校验步骤。
+
+#### 第 22 次运行（Argon 经典登录页间距修复，已成功）
+
+2026-12-19 第 22 次运行（提交 `48ddc06acece2dd24573e9c27852cb28c0341bdb`）**已成功**，总耗时约 1 小时 18 分钟：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50432122796
+- Artifact：`kwrt-25.12-subao_mt7981-22`（id `17290360059`，83,235,012 字节，约 79.4 MB，2027-01-18 过期）
+- 镜像文件：`kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin` **44,841,221 字节（约 42.76 MiB）**，仍低于旧 64 MiB UBI 布局的 56 MiB 安全升级阈值；`initramfs-kernel.bin` 约 37 MB；`.manifest` 8.1 KB
+- `Apply Kwrt customizations and SUBAO patch` 中 Argon 登录页 CSS 修改与修改后校验通过；编译日志确认重新编译了 `feeds/kiddin9/luci-theme-argon`，并包含 `golang1.26` / `golang1.27`、`xray-core`、`sing-box`
+- manifest 关键包保持不变：`kernel - 6.12.121~1-r1`、`luci-theme-argon - 3.2.1-r53`、`luci-app-passwall - 26.12.1-r412`、`sing-box - 1.14.8-r41`、`xray-core - 26.11.9-r34`、`dnsmasq-full - 2.93-r4`、`ubi-utils - 2.3.0-r1` 等
+- 刷入后如仍显示旧页面，请清理浏览器缓存或强制刷新，获取新的带 `?v=` 版本参数的 `/luci-static/argon/css/base.css`
 
 #### 第 18 次运行（97 MiB UBI + 内置 PassWall，已成功）
 
