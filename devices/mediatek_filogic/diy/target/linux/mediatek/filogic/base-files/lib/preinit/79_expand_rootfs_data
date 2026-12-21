@@ -1,5 +1,5 @@
 # Expand rootfs_data to use all free PEBs of the UBI device. This matters after
-# enlarging the "ubi" MTD partition (e.g. old 64 MiB layout -> new 97 MiB
+# enlarging the "ubi" MTD partition (e.g. old 64 MiB layout -> new 98 MiB
 # layout) when an existing small rootfs_data volume and its UBIFS are still on
 # flash.
 #
