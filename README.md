@@ -192,9 +192,30 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    - 工作流在 `defconfig` 后和最终 `.manifest` 中都会校验这些包及 `INCLUDE_Xray` / `INCLUDE_SingBox` / `Nftables_Transparent_Proxy` 选项，并检查 `sysupgrade.bin` 不超过旧 64 MiB UBI 布局的安全升级阈值（56 MiB），避免从 Build #14 升级时旧布局写不下。
 3. **首次启动自动扩展 `rootfs_data`（`79_expand_rootfs_data`）**
    - 仅把 UBI 的 `rootfs_data` 卷调大并不足以扩大已有 UBIFS：UBIFS 在格式化时把 `max_leb_cnt` 写入超级块，之后挂载不会超过旧上限。
-   - 从旧 64 MiB 布局 sysupgrade 时，旧固件的 `nand.sh` 仍会按旧 DTB 创建旧大小的 `rootfs_data`；新内核以 98 MiB DTB 启动后会多出约 34 MiB 空闲 PEB。`79_expand_rootfs_data` 在 `80_mount_root` 之前运行：发现空闲 PEB ≥ 4 MiB 时，把旧 `rootfs_data` 内容（包括配置备份 `/sysupgrade.tgz`）完整打包到 `/tmp`（tmpfs），校验归档后删除旧卷，用 `ubimkvol -m` 在完整 UBI 上重建卷，挂载让内核按新容量自动格式化 UBIFS，再把内容原样恢复并卸载；随后 `80_mount_root` 正常挂载 overlay 并完成配置恢复。
-   - 脚本设计为非致命：旧卷挂载/打包/校验/卸载失败都会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建后挂载/解包阶段的极少数失败会留下一个全新空 overlay 并继续启动（此时原 overlay 内容不再保留，归档仅暂存在 `/tmp` 直到重启，但不会变砖，可通过串口/首次启动重新配置）。`rootfs_data` 已经占满整个 UBI（例如全新布局或已迁移过）时脚本直接跳过。
+   - 从旧布局 sysupgrade 时，旧固件的 `nand.sh` 仍会按旧 DTB 重建 `rootfs_data`；新内核以 98 MiB DTB 启动后可能多出少量空闲 PEB（例如从 97 MiB 升到 98 MiB 仅新增 8 PEB / 1 MiB）。`79_expand_rootfs_data` 在 `80_mount_root` 之前运行：只要发现至少 1 个空闲 PEB，就把旧 `rootfs_data` 内容（包括配置备份 `/sysupgrade.tgz`）完整打包到 `/tmp`（tmpfs），校验归档后删除旧卷，用 `ubimkvol -m` 在完整 UBI 上重建卷，挂载让内核按新容量自动格式化 UBIFS，再把内容原样恢复并卸载；随后 `80_mount_root` 正常挂载 overlay 并完成配置恢复。
+   - 脚本每次启动都会先尝试挂载 `rootfs_data` 检查可用性；如果挂载失败（例如 sysupgrade 后 UBIFS 日志损坏或卷未格式化），会删除损坏卷、用 `ubimkvol -m` 重建满容量空卷，并立即挂载一次让内核格式化 UBIFS 后再卸载，使 `80_mount_root` 能以可写 overlay 启动。此分支无法保留旧 overlay 内容，但不会卡在只读根文件系统。`rootfs_data` 卷缺失且 UBI 有空闲 PEB 时也会自动创建并格式化。
+   - 脚本仍设计为非致命：备份/校验/卸载失败会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建、格式化或恢复阶段的极少数失败会留下空/部分 overlay，但不会变砖，可通过串口重新配置或重建卷。
    - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 98 MiB UBI 的可用容量。
+
+#### Build #25 刷机后 `rootfs_data` 挂载失败（仅 `eth0`）的定位与修复
+
+Build #25 刷入后，内核已正确识别 98 MiB UBI（`ubi0: attached mtd4 (name "ubi", size 98 MiB)`，784 PEB），但串口日志显示 `UBIFS (ubi0:2): recovery needed` / `no UBIFS nodes found at the log head LEB 5:0`，`mount_root` 挂载 `/dev/ubi0_2` 失败后根文件系统保持只读，`02_network` 无法生成 `/etc/board.json` 和网络配置；因此 `ifconfig` 只显示未配置的 `eth0`（`lan1`~`lan4` 未拉起），并非 DTS 网口丢失。
+
+根因：Build #25 中的 `79_expand_rootfs_data` 仍使用 `free_kb >= 4096` 阈值；97 MiB → 98 MiB 只新增 8 PEB（1 MiB）空闲空间，脚本直接返回，没有修复 sysupgrade 后损坏的 `rootfs_data`。修复版改为只要有空闲 PEB 就迁移，并且每次启动都会检测并重建不可挂载的 `rootfs_data`，随后立即格式化。
+
+如果设备当前停留在该状态的串口 shell，可先确认 `ubi0` 为固件 UBI 且 `rootfs_data` 是 `ubi0_2`，再执行以下仅针对 UBI 卷的恢复命令（不会改动 `kernel`/`rootfs` 卷；**不要**对 `/dev/mtd4` 执行 `ubiformat`）：
+
+```sh
+ubinfo -a
+ubirmvol /dev/ubi0 -N rootfs_data
+ubimkvol /dev/ubi0 -N rootfs_data -m
+mkdir -p /tmp/ovl
+mount -t ubifs /dev/ubi0_2 /tmp/ovl
+umount /tmp/ovl
+reboot
+```
+
+`ubimkvol -m` 重建的满容量空卷会在 `mount -t ubifs` 时由内核自动格式化；重启后 `mount_root` 应能正常挂载 overlay，并重新生成默认网络配置（LAN 恢复）。原 overlay 中的配置因损坏无法恢复。
 
 #### 登录页间距修复（Argon 3.x 经典登录布局）
 
@@ -252,7 +273,7 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
 ```
 
 - 正常情况下 `/overlay` 容量应远大于旧的 64 MiB 布局，`opkg list-installed` 应包含 `luci-app-passwall`（固定 kiddin9 提交中的 `26.12.1-r412`）、`sing-box`、`xray-core`、`dnsmasq-full`、`ubi-utils`。
-- 如果自动迁移因异常未生效：设备仍会使用旧容量的 overlay 正常启动，**不要手工删除 `rootfs_data` 或强行重刷**；先保存 `logread`、`ubinfo -a`、`df -h` 输出，并通过串口/U-Boot 和全盘备份确认后再处理。
+- 如果自动迁移因 `/tmp` 空间不足等异常未生效：设备仍会使用旧容量的 overlay 正常启动，此时**不要手工删除 `rootfs_data` 或强行重刷**；先保存 `logread`、`ubinfo -a`、`df -h` 输出，再排查。只有出现上文 `mount_root` 挂载失败、根文件系统只读的情况时，才按恢复命令重建 `rootfs_data`。
 - 不要执行 `opkg upgrade` 做全量升级；如需验证源，只执行 `opkg update`。
 
 ## 工作流做了什么
