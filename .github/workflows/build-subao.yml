@@ -201,9 +201,13 @@ jobs:
           test -f target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
           sh -n target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
           cat target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
-          # ubi 分区从 0x580000 开始，长度 0x6100000（97 MiB），正好结束于 config2 (0x6680000)
-          grep -q 'reg = <0x580000 0x6100000>;' target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
-          test "$((0x580000 + 0x6100000))" -eq "$((0x6680000))"
+          # ubi 分区从 0x580000 开始，长度 0x6200000（98 MiB），结束于 0x6780000（已吸收原 config2）
+          grep -q 'reg = <0x580000 0x6200000>;' target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+          test "$((0x580000 + 0x6200000))" -eq "$((0x6780000))"
+          if grep -q 'label = "config2"' target/linux/mediatek/dts/mt7981b-subao-mt7981.dts; then
+            echo "::error::DTS 分区表仍包含 config2，应已并入 ubi"
+            exit 1
+          fi
 
           # 应用 Kwrt mediatek_filogic 补丁 + SUBAO 补丁
           cp -rn devices/common/patches devices/$TARGET/ 2>/dev/null || true
@@ -225,7 +229,7 @@ jobs:
             UBINIZE_OPTS := -E 5
             BLOCKSIZE := 128k
             PAGESIZE := 2048
-            IMAGE_SIZE := 99328k
+            IMAGE_SIZE := 100352k
             KERNEL_IN_UBI := 1
             IMAGES := sysupgrade.bin
             IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
@@ -233,7 +237,7 @@ jobs:
           TARGET_DEVICES += subao_mt7981
           EOF
           grep -A3 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk
-          grep -A15 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk | grep -q 'IMAGE_SIZE := 99328k'
+          grep -A15 'define Device/subao_mt7981' target/linux/mediatek/image/filogic.mk | grep -q 'IMAGE_SIZE := 100352k'
           grep -n 'subao,mt7981' target/linux/mediatek/filogic/base-files/etc/board.d/02_network
 
       - name: Configure with defconfig
@@ -492,7 +496,7 @@ jobs:
             echo ""
             echo "- Kernel: \`${LINUX_VERSION}\` (matches \`dl.openwrt.ai\` target feed)"
             echo "- Default LuCI theme: \`luci-theme-argon\`"
-            echo "- UBI layout: 97 MiB (\`reg = <0x580000 0x6100000>\`, ends at \`config2\` \`0x6680000\`)"
+            echo "- UBI layout: 98 MiB (\`reg = <0x580000 0x6200000>\`, ends at \`0x6780000\`, former \`config2\` absorbed)"
             echo "- Rootfs expansion: \`79_expand_rootfs_data\` migrates old 64 MiB overlay to full UBI size on first boot"
             echo "- Preinstalled proxy stack: \`luci-app-passwall\` + \`sing-box\` + \`xray-core\`"
             echo ""
