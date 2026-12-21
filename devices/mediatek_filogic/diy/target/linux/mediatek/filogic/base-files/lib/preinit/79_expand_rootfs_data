@@ -1,7 +1,7 @@
-# Expand rootfs_data to use all free PEBs of the UBI device. This matters after
-# enlarging the "ubi" MTD partition (e.g. old 64 MiB layout -> new 98 MiB
-# layout) when an existing small rootfs_data volume and its UBIFS are still on
-# flash.
+# Expand rootfs_data to use all free PEBs of the UBI device and repair an
+# unmountable overlay. This matters after enlarging the "ubi" MTD partition
+# (e.g. 97 MiB layout -> 98 MiB layout, or an old 64 MiB layout) when an
+# existing small rootfs_data volume and its UBIFS are still on flash.
 #
 # Resizing the UBI volume alone is not enough: UBIFS stores max_leb_cnt in its
 # superblock at format time, so an already formatted filesystem cannot grow
@@ -10,6 +10,14 @@
 # kernel auto-format UBIFS at the new size, restore the contents and unmount.
 # 80_mount_root then mounts the expanded overlay normally and restores
 # /sysupgrade.tgz from it.
+#
+# If the existing rootfs_data cannot be mounted (e.g. sysupgrade left it
+# unformatted or corrupted), this hook removes it, recreates it empty at
+# maximum size, and mounts it once so the kernel formats UBIFS at the full
+# size. Old overlay contents are unrecoverable in that case, but the system
+# boots with a writable overlay instead of a read-only root. The check runs
+# even when no free PEBs remain so a damaged full-size overlay is repaired on
+# the next boot.
 #
 # This hook is deliberately non-fatal: on any error it leaves the old volume
 # (or a bootable fallback) in place and lets boot continue.
@@ -43,6 +51,42 @@ expand_ubi_mknod() {
 	mknod "$node" c "$major" "$minor" 2>/dev/null
 }
 
+expand_ubi_mkvol_max() {
+	local ubidev="$1"
+	local old_ebs="$2"
+
+	if /usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -m; then
+		return 0
+	fi
+	echo "expand_rootfs_data: full-size create failed, retrying" >&2
+	if /usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -m; then
+		return 0
+	fi
+	if [ -n "$old_ebs" ] && [ "$old_ebs" -gt 0 ] 2>/dev/null; then
+		echo "expand_rootfs_data: max-size create failed, recreating old-size volume" >&2
+		/usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -S "$old_ebs"
+		return $?
+	fi
+	return 1
+}
+
+# Mount an empty recreated volume read-write to let UBIFS format it at its
+# full size, then unmount it cleanly before 80_mount_root runs.
+expand_ubi_format_volume() {
+	local dev="$1"
+	local mp="$2"
+
+	mkdir -p "$mp" || return 1
+	mount -t ubifs "$dev" "$mp" || return 1
+	sync
+	if ! umount "$mp"; then
+		sync
+		sleep 1
+		umount "$mp" || umount -l "$mp" 2>/dev/null || true
+	fi
+	return 0
+}
+
 expand_rootfs_data() {
 	local work="/tmp/.expand_rootfs_data"
 	local old_mp="$work/old"
@@ -55,15 +99,44 @@ expand_rootfs_data() {
 	[ -d /sys/class/ubi ] || return 0
 	[ -x /usr/sbin/ubimkvol ] && [ -x /usr/sbin/ubirmvol ] || return 0
 
-	vol="$(expand_ubi_find_volume rootfs_data)" || return 0
-	ubidev="${vol%%_*}"
-	volsys="/sys/class/ubi/$vol"
+	rootvol="$(expand_ubi_find_volume rootfs)" || return 0
+	ubidev="${rootvol%%_*}"
 	devdir="/sys/class/ubi/$ubidev"
 	[ -d "$devdir" ] || return 0
+	vol="$(expand_ubi_find_volume rootfs_data)" || vol=""
 
-	# Only touch the firmware UBI device (it must also carry the rootfs volume)
-	rootvol="$(expand_ubi_find_volume rootfs)" || return 0
-	[ "${rootvol%%_*}" = "$ubidev" ] || return 0
+	if [ -z "$vol" ]; then
+		avail_pebs="$(cat "$devdir/avail_eraseblocks" 2>/dev/null)"
+		ebsize="$(cat "$devdir/eraseblock_size" 2>/dev/null)"
+		case "$avail_pebs" in ''|*[!0-9]*) return 0 ;; esac
+		case "$ebsize" in ''|*[!0-9]*) return 0 ;; esac
+		[ "$avail_pebs" -gt 0 ] || return 0
+
+		echo "expand_rootfs_data: rootfs_data missing, creating full-size volume"
+		expand_ubi_mknod "$devdir" || return 0
+		rm -rf "$work"
+		mkdir -p "$new_mp" || {
+			rm -rf "$work"
+			return 0
+		}
+		if expand_ubi_mkvol_max "$ubidev" ""; then
+			newvol="$(expand_ubi_find_volume rootfs_data)" || newvol=""
+			if [ -n "$newvol" ] && expand_ubi_mknod "/sys/class/ubi/$newvol" && \
+			   expand_ubi_format_volume "/dev/$newvol" "$new_mp"; then
+				echo "expand_rootfs_data: rootfs_data created and formatted"
+			else
+				echo "expand_rootfs_data: created rootfs_data but formatting failed" >&2
+			fi
+		else
+			echo "expand_rootfs_data: cannot create rootfs_data" >&2
+		fi
+		rm -rf "$work"
+		return 0
+	fi
+
+	[ "${vol%%_*}" = "$ubidev" ] || return 0
+	volsys="/sys/class/ubi/$vol"
+	[ -d "$volsys" ] || return 0
 
 	# Never run when rootfs_data is already mounted (e.g. failsafe/extroot)
 	grep -q "/dev/$vol" /proc/mounts 2>/dev/null && return 0
@@ -75,17 +148,11 @@ expand_rootfs_data() {
 	case "$avail_pebs" in ''|*[!0-9]*) return 0 ;; esac
 	case "$ebsize" in ''|*[!0-9]*) return 0 ;; esac
 	case "$old_ebs" in ''|*[!0-9]*) return 0 ;; esac
-	[ "$avail_pebs" -gt 0 ] || return 0
 	[ "$ebsize" -gt 0 ] || return 0
-
-	free_kb=$(( avail_pebs * ebsize / 1024 ))
-	# Ignore tiny leftovers; a real layout expansion has much more free space.
-	[ "$free_kb" -ge 4096 ] || return 0
 
 	expand_ubi_mknod "$devdir" || return 0
 	expand_ubi_mknod "$volsys" || return 0
 
-	echo "expand_rootfs_data: migrating $vol to use $avail_pebs free PEBs (${free_kb} KiB)"
 	rm -rf "$work"
 	mkdir -p "$old_mp" "$new_mp" || {
 		rm -rf "$work"
@@ -93,10 +160,41 @@ expand_rootfs_data() {
 	}
 
 	if ! mount -t ubifs "/dev/$vol" "$old_mp"; then
-		echo "expand_rootfs_data: cannot mount old rootfs_data, keeping it as is" >&2
+		echo "expand_rootfs_data: cannot mount rootfs_data; recreating empty full-size volume" >&2
+		if /usr/sbin/ubirmvol "/dev/$ubidev" -N rootfs_data; then
+			if expand_ubi_mkvol_max "$ubidev" "$old_ebs"; then
+				newvol="$(expand_ubi_find_volume rootfs_data)" || newvol=""
+				if [ -n "$newvol" ] && \
+				   expand_ubi_mknod "/sys/class/ubi/$newvol"; then
+					if expand_ubi_format_volume "/dev/$newvol" "$new_mp"; then
+						echo "expand_rootfs_data: rootfs_data recreated and formatted at full size"
+					else
+						echo "expand_rootfs_data: recreated rootfs_data but formatting mount failed" >&2
+					fi
+				else
+					echo "expand_rootfs_data: recreated rootfs_data volume not found" >&2
+				fi
+			else
+				echo "expand_rootfs_data: cannot recreate rootfs_data" >&2
+			fi
+		else
+			echo "expand_rootfs_data: cannot remove unmountable rootfs_data, keeping it as is" >&2
+		fi
 		rm -rf "$work"
 		return 0
 	fi
+
+	# Existing overlay is healthy. If it already has all PEBs, nothing to do.
+	if [ "$avail_pebs" -le 0 ]; then
+		umount "$old_mp" 2>/dev/null || true
+		rm -rf "$work"
+		return 0
+	fi
+
+	free_kb=$(( avail_pebs * ebsize / 1024 ))
+	# Do not ignore small expansions: growing UBI from 97 MiB to 98 MiB only
+	# adds 8 PEBs (1 MiB), but rootfs_data should still be expanded.
+	echo "expand_rootfs_data: migrating $vol to use $avail_pebs free PEBs (${free_kb} KiB)"
 
 	used_kb="$(du -sk "$old_mp" 2>/dev/null | { read -r kb _; echo "$kb"; })"
 	case "$used_kb" in ''|*[!0-9]*) used_kb=0 ;; esac
@@ -142,16 +240,10 @@ EOF
 		return 0
 	fi
 
-	if ! /usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -m; then
-		echo "expand_rootfs_data: full-size create failed, retrying" >&2
-		if ! /usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -m; then
-			echo "expand_rootfs_data: max-size create failed, recreating old-size volume" >&2
-			if ! /usr/sbin/ubimkvol "/dev/$ubidev" -N rootfs_data -S "$old_ebs"; then
-				echo "expand_rootfs_data: cannot recreate rootfs_data at all" >&2
-				rm -rf "$work"
-				return 0
-			fi
-		fi
+	if ! expand_ubi_mkvol_max "$ubidev" "$old_ebs"; then
+		echo "expand_rootfs_data: cannot recreate rootfs_data at all" >&2
+		rm -rf "$work"
+		return 0
 	fi
 
 	newvol="$(expand_ubi_find_volume rootfs_data)" || {
