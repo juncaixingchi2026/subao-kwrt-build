@@ -197,6 +197,19 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
    - 脚本仍设计为非致命：备份/校验/卸载失败会在删除旧卷前退出并保留旧卷；重建满容量卷后若挂载失败会重试按旧 PEB 数重建旧大小卷；只有重建、格式化或恢复阶段的极少数失败会留下空/部分 overlay，但不会变砖，可通过串口重新配置或重建卷。
    - 迁移完成后可用 `ubinfo -a`、`df -h` 检查 overlay 是否接近 98 MiB UBI 的可用容量。
 
+#### 第 27 次运行（修复 `rootfs_data` 迁移/自动重建逻辑，已成功）
+
+2026-12-21 第 27 次运行（提交 `350410e437127432877dea047a323487b35ce44d`）**已成功**，运行总耗时 53 分 59 秒（任务 53 分 36 秒）：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50719858109
+- Artifact：`kwrt-25.12-subao_mt7981-27`（id `17406775325`，83,230,257 字节，约 79.4 MB，2027-01-20 过期；digest `sha256:c2be29bbfb2728a44fe218ef1c01264397078946b4fa8a260079aa5e07c7b83a`）
+- 镜像文件：`kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin` **44,830,981 字节（约 42.75 MiB）**，低于旧 64 MiB UBI 布局的 56 MiB 安全升级阈值（余量约 13.25 MiB）；`initramfs-kernel.bin` 约 37 MB；`.manifest` 8.1 KB
+- 第 6 步校验通过：`79_expand_rootfs_data` 的 `sh -n` 语法检查通过；确认包含“无法挂载 `rootfs_data` 时重建满容量卷并格式化”的 `cannot mount rootfs_data; recreating empty full-size volume` / `expand_ubi_format_volume` 逻辑，且工作流拒绝旧的 `free_kb.*-ge 4096` 阈值；DTS 中 `ubi` 为 `reg = <0x580000 0x6200000>`（98 MiB，结束于 `0x6780000`），无 `config2`，`IMAGE_SIZE := 100352k`
+- 修复内容：只要有至少 1 个空闲 PEB 就迁移扩容（97 → 98 MiB 新增 8 PEB / 1 MiB 也会执行），并且每次启动检查 `rootfs_data` 可挂载性；挂载失败时删除损坏卷、用 `ubimkvol -m` 重建满容量空卷，挂载一次让内核自动格式化 UBIFS 后再卸载，随后交给 `80_mount_root` 正常挂载
+- 第 14 步 manifest 校验通过，关键包与 Build #25 一致：`kernel - 6.12.121~1-r1`、`luci-theme-argon - 3.2.1-r53`、`luci-app-passwall - 26.12.1-r412`、`sing-box - 1.14.8-r41`、`xray-core - 26.11.9-r34`、`dnsmasq-full - 2.93-r4`、`ubi-utils - 2.3.0-r1`、`nftables-json - 1.1.6-r2`、`ipt2socks - 1.1.4-r1`
+- 中间触发的第 26 次运行（`ff49b63`）已取消，第 27 次对应包含脚本与工作流校验的最终完整提交
+- 刷入后仍需按上文串口恢复命令先重建损坏的 `rootfs_data`（或刷入本版后由新的 preinit 自动修复），再确认 LAN/LuCI 恢复
+
 #### Build #25 刷机后 `rootfs_data` 挂载失败（仅 `eth0`）的定位与修复
 
 Build #25 刷入后，内核已正确识别 98 MiB UBI（`ubi0: attached mtd4 (name "ubi", size 98 MiB)`，784 PEB），但串口日志显示 `UBIFS (ubi0:2): recovery needed` / `no UBIFS nodes found at the log head LEB 5:0`，`mount_root` 挂载 `/dev/ubi0_2` 失败后根文件系统保持只读，`02_network` 无法生成 `/etc/board.json` 和网络配置；因此 `ifconfig` 只显示未配置的 `eth0`（`lan1`~`lan4` 未拉起），并非 DTS 网口丢失。
@@ -361,3 +374,84 @@ logread | grep -iE 'expand_rootfs_data|passwall|segfault|nft|fw4|opkg' | tail -n
 - 该工作流不会修改或依赖 `kiddin9/Kwrt` 的官方 workflow，而是在自己的仓库里独立执行同样的定制流程，因此不需要 `TOKEN_KIDDIN9` 等 Secrets。
 - `build-subao.yml` 固定到 Kwrt 25.12 官方构建同期的提交后调用 `devices/common/diy.sh`；如果 Kwrt 上游改动了 `diy.sh` 的调用方式，升级固定提交时需要跟着调整工作流（当前已适配：`feeds.conf.default` 固定版本、`kiddin9` feed 由工作流写入、`telephony` 源保留由固定 `feeds.conf.default` 控制）。
 - 升级固定提交时请同时更新 `OPENWRT_COMMIT`、`KWRT_COMMIT`、5 个 `FEED_*_COMMIT` 以及 `CACHE_MIXKEY`（例如改成 `subao_mt7981-k<新内核patch>-official-feeds`），避免复用旧内核/旧 feed 的工具链缓存。
+
+## 后续修改加速说明（快速迭代指南）
+
+云编译目前一次完整构建约需 **53~54 分钟**（Build #25 为 53 分 1 秒，Build #27 为 53 分 59 秒），慢在每次都要重新拉取固定源码、恢复工具链缓存并重新编译整个固件。要缩短下一次修改的迭代时间，按下面顺序做：
+
+### 1. 先判断改动会不会触发构建
+
+- 只有修改 `devices/**` 或 `.github/workflows/build-subao.yml` 才会触发云构建。
+- 只改 `README.md`、说明文档不会触发构建，可以放心直接提交到 `main`。
+- 只改运行脚本或默认配置时，尽量用 `base-files` / `uci-defaults` / preinit 脚本实现，不要动内核、feed 固定提交或大包集合；这些大项一变会触发大量重编译。
+
+### 2. 用临时分支批量修改，合并后只触发 1 次构建（最推荐）
+
+网页上逐文件提交到 `main` 会每提交一次就触发一次构建（之前 Build #23/#24、#26 都是这样产生的中间运行，需要手动取消）。以后建议：
+
+1. 在 GitHub 点 `main` 分支下拉框，新建临时分支（例如 `tweak-rootfs`）。
+2. 在临时分支上依次修改所有文件，每个文件可以单独提交（**推到临时分支不会触发构建**：工作流只监听 `main` / `master`）。
+3. 全部改完并自查后，在 GitHub 创建/合并一次 Pull Request 到 `main`。
+4. 合并只会触发 **1 次** 针对最终完整代码的构建。
+
+如果只能直接改 `main`：
+
+- 尽量把要改的文件一次性提交完，脚本/配置类文件放最后提交。
+- 提交后立刻看 Actions 页面；旧的中间运行如果已经排队或开始，立即点 `Cancel workflow` 取消，避免占用并发名额和时间（当前 `concurrency` 为 `cancel-in-progress: false`，新提交不会自动取消旧构建）。
+- 文档类修改放到构建提交之后，不会触发额外构建。
+
+### 3. 提交前先做“1 分钟静态自检”
+
+工作流第 6 步 `Apply Kwrt customizations and SUBAO patch` 在真正编译前会做校验，这一步失败通常 1~3 分钟内就会结束，不会浪费 50 分钟。修改时把这些检查同步好，能最快定位问题：
+
+```sh
+# preinit / shell 脚本语法
+sh -n devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+
+# UBI 分区、config2 移除、IMAGE_SIZE
+grep -n 'reg = <0x580000 0x6200000>;' devices/mediatek_filogic/diy/target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+! grep -q 'label = "config2"' devices/mediatek_filogic/diy/target/linux/mediatek/dts/mt7981b-subao-mt7981.dts
+grep -n 'IMAGE_SIZE := 100352k' .github/workflows/build-subao.yml
+
+# rootfs 修复逻辑关键字符串（工作流会检查）
+grep -q 'cannot mount rootfs_data; recreating empty full-size volume' devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+grep -q 'expand_ubi_format_volume' devices/mediatek_filogic/diy/target/linux/mediatek/filogic/base-files/lib/preinit/79_expand_rootfs_data
+```
+
+本地没有 Linux shell 时，至少检查：
+
+- 改动的 shell 脚本括号、`fi` / `done` / `esac` 是否配对，路径和命令是否存在（设备上 UBI 工具在 `/usr/sbin/ubimkvol`、`/usr/sbin/ubirmvol`）。
+- DTS 中 `ubi` 仍为 `0x580000 +0x6200000`，没有改回旧的 `0x4000000` 或留下 `config2`。
+- 增删包时同时改 `devices/mediatek_filogic/.config` 和工作流里的 `.config` / `.manifest` 断言，否则第 7 步或第 13 步会失败。
+
+### 4. 常见改动对应位置
+
+| 想改什么 | 主要改哪里 | 还要同步检查 |
+| --- | --- | --- |
+| Argon 登录页样式 | 工作流中 `ARGON_CSS` / `ARGON_LESS` 的 `sed` 段 | 后面 `grep` 校验会检查修改后的行 |
+| 首次启动默认 UCI 配置 | `.../base-files/etc/uci-defaults/` | 文件名排序、脚本可执行/语法 |
+| rootfs 扩容/修复逻辑 | `.../base-files/lib/preinit/79_expand_rootfs_data` | `sh -n`、工作流第 6 步断言 |
+| 网口/LAN/WAN 绑定 | `devices/.../patches/zz-subao-mt7981.patch`、`board.d/02_network` | 第 6 步 grep `subao,mt7981` |
+| DTS 分区/PHY/LED/按键 | `.../dts/mt7981b-subao-mt7981.dts` | 工作流 UBI 分区断言、`IMAGE_SIZE` |
+| 新插件/包 | `devices/mediatek_filogic/.config` | 工作流 `.config` 和 `.manifest` 两处断言、feed 中包是否存在 |
+| 说明文档 | `README.md` | 不触发构建 |
+
+### 5. 编译过程中怎么盯
+
+- 前 5 分钟看第 6 步（静态校验）、第 7 步（defconfig）、第 8 步（固定提交/feed 可达性）；这些失败会很快报错。
+- 真正耗时在第 11 步 `Compile firmware`。失败时第 12~13 步会生成 `build-failure-log-<run_number>` artifact，看最后 3000 行和最近 8 个单包日志即可，不必从头翻全部日志。
+- 成功后第 14 步日志会打印 `sysupgrade image size` 和 manifest 校验结果，第 15 步上传 `kwrt-25.12-subao_mt7981-<run_number>` artifact。
+
+### 6. 设备端先诊断，再决定是否重新编译
+
+- 升级后先接串口保存：`dmesg`、`logread`、`ubinfo -a`、`df -h`、`mount`、`ip link`、`cat /proc/mtd`。
+- 只有确认是固件逻辑/配置问题时才重编译；如果只是 `rootfs_data` 损坏、overlay 挂载失败，可按上文恢复命令现场重建 UBI 卷并重启，不必等一次 54 分钟的构建。
+- 每次云构建成功后，记得记录 run 链接、artifact、sysupgrade 大小和 manifest 关键版本到 README，方便出问题时对比。
+
+### 7. 关于缓存的可选加速
+
+当前工作流使用 `cachewrtbuild` 只缓存工具链（`ccache: "false"`），所以每次仍会重新编译各软件包并耗时约 53~54 分钟：
+
+- 不要轻易改 `CACHE_MIXKEY`，也不要在普通修改时勾选 `clean_cache: true`，否则会丢失工具链缓存、明显更慢。
+- 只有正式升级 `OPENWRT_COMMIT` / `KWRT_COMMIT` / feed 提交或内核版本时，才同步更换 `CACHE_MIXKEY`。
+- 如果后续确实要进一步提高重复构建速度，可在单独分支测试启用 ccache（工作流 `ccache: "true"` 并在 `.config` 中启用 `CONFIG_CCACHE`，缓存 `.ccache`）或改用本地保留 `openwrt/` 目录做增量编译；这类改动会增加缓存体积，需先验证一次完整构建和缓存命中情况后再合入 `main`。
