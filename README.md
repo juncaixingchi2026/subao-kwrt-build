@@ -202,6 +202,18 @@ Kwrt 公共配置默认选择 `luci-nginx`，而 OpenWrt 25.12 的 `nginx-ssl` �
 
 修复方式：在工作流中于编译前直接用 `sed` 修改 `feeds/kiddin9/luci-theme-argon` 的 `htdocs/luci-static/argon/css/base.css` 与 `less/sysauth.less`，把经典布局的 `.form-login` 改为 `margin-block: 0; padding-block: 3.125rem 2rem;`（Logo 底部到用户名输入框约 50px，与顶部 50px 留白呼应，用户名/密码间距仍为 20px，登录按钮间距仍为 24px）。工作流会在修改前后校验对应行已生效。已在浏览器实测确认经典布局恢复紧凑且 `centered` 样式不受影响。最初尝试的 `patch` 方式在 Build #20 因 `patch` 上下文/行尾匹配失败，改为 `sed` 后 Build #22 通过修改与校验步骤。
 
+#### 第 25 次运行（移除 `config2`，98 MiB UBI，已成功）
+
+2026-12-21 第 25 次运行（提交 `97a12d5b14264a4354ba8c433d3ff9071a59a88f`）**已成功**，总耗时 53 分 1 秒：
+
+- 运行页面：https://github.com/juncaixingchi2026/subao-kwrt-build/actions/runs/50703892004
+- Artifact：`kwrt-25.12-subao_mt7981-25`（id `17400080744`，83,229,354 字节，约 79.4 MB，2027-01-20 过期；digest `sha256:c62824583aacaec96e3f03afd66d2f4827c1907d3eb4d83e057fc06df421a4cb`）
+- 镜像文件：`kwrt-mediatek-filogic-subao_mt7981-squashfs-sysupgrade.bin` **44,830,981 字节（约 42.75 MiB）**，低于旧 64 MiB UBI 布局的 56 MiB 安全升级阈值（余量约 13.25 MiB）；`initramfs-kernel.bin` 约 37 MB；`.manifest` 8.1 KB
+- DTS/工作流校验确认：`ubi` 为 `reg = <0x580000 0x6200000>`（98 MiB，结束于 `0x6780000`），DTS 中已移除 `config2`，`IMAGE_SIZE := 100352k`，preinit 脚本语法检查通过
+- Argon 经典登录页 `sed` 修改与修改后校验仍通过；编译日志确认编译了 `feeds/kiddin9/luci-theme-argon`、`feeds/kiddin9/sing-box`、`feeds/kiddin9/xray-core`，`Build finished at Mon Dec 21 09:47:08 CST 2026`
+- manifest 关键包：`kernel - 6.12.121~1-r1`、`luci-theme-argon - 3.2.1-r53`、`luci-app-passwall - 26.12.1-r412`、`sing-box - 1.14.8-r41`、`xray-core - 26.11.9-r34`、`dnsmasq-full - 2.93-r4`、`ubi-utils - 2.3.0-r1`、`nftables-json - 1.1.6-r2`、`ipt2socks - 1.1.4-r1`
+- 由于分文件提交，中间触发的第 23、24 次运行已取消，第 25 次对应最终完整提交
+
 #### 第 22 次运行（Argon 经典登录页间距修复，已成功）
 
 2026-12-19 第 22 次运行（提交 `48ddc06acece2dd24573e9c27852cb28c0341bdb`）**已成功**，总耗时约 1 小时 18 分钟：
